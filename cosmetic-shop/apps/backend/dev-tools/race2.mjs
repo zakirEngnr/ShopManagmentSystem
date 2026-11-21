@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createTempDb } from './test-support/tempDb.js';
-import { createUser, signToken } from './test-support/auth.js';
+import { createTempDb } from '../test-support/tempDb.js';
+import { createUser, signToken } from '../test-support/auth.js';
 import http from 'node:http';
 
 const backendDir = path.resolve('.');
