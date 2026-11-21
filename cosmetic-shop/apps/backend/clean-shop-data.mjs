@@ -1,38 +1,120 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaLibSql } from '@prisma/adapter-libsql';
 
-const adapter = new PrismaLibSql({ url: 'file:./shop.db' });
-const prisma = new PrismaClient({ adapter });
+import {
+  loadEnv,
+  parseCommonArgs,
+  resolveTargetPath,
+  assertSafeTarget,
+  hasConfirmation,
+} from './scripts/lib/maintenance-safety.mjs';
 
-console.log('Cleaning shop data (preserving admin user)...');
+loadEnv();
 
-// Delete in reverse dependency order
-const deletedSaleItems = await prisma.saleItem.deleteMany();
-const deletedSales = await prisma.sale.deleteMany();
-const deletedStockAdjusts = await prisma.stockAdjust.deleteMany();
-const deletedExpenses = await prisma.expense.deleteMany();
-const deletedProducts = await prisma.product.deleteMany();
-const deletedBrands = await prisma.brand.deleteMany();
-const deletedCategories = await prisma.category.deleteMany();
-const deletedSettings = await prisma.setting.deleteMany();
+const ACCEPTED = ['CLEAN', 'CLEAN-SHOP-DATA', 'CLEAN_SHOP_DATA', 'YES', 'I-UNDERSTAND', 'I_UNDERSTAND'];
 
-console.log('');
-console.log('✓ Cleanup complete:');
-console.log('  SaleItems deleted:', deletedSaleItems.count);
-console.log('  Sales deleted:', deletedSales.count);
-console.log('  StockAdjusts deleted:', deletedStockAdjusts.count);
-console.log('  Expenses deleted:', deletedExpenses.count);
-console.log('  Products deleted:', deletedProducts.count);
-console.log('  Brands deleted:', deletedBrands.count);
-console.log('  Categories deleted:', deletedCategories.count);
-console.log('  Settings deleted:', deletedSettings.count);
-console.log('');
+function usage() {
+  return `
+Usage: node clean-shop-data.mjs [--db <path>] [--confirm <token>] [--dry-run] [...]
 
-// Verify final state
-const userCount = await prisma.user.count();
-console.log('Users preserved:', userCount);
-console.log('');
-console.log('✓ Shop is clean and ready for the shopkeeper.');
-console.log('  Admin login still works.');
+Options:
+  --db <path>            target SQLite database (defaults to DATABASE_URL)
+  --confirm <token>      required: one of ${ACCEPTED.join(', ')}
+  --yes / --force        confirm cleanup
+  --dry-run              show what would be deleted without changing anything
+  --allow-production     allow running with NODE_ENV=production
+  --allow-real-shop      allow operating on the protected shop.db
+  --help                 show this help
+`;
+}
 
-await prisma.$disconnect();
+async function main() {
+  const opts = parseCommonArgs(process.argv.slice(2));
+  if (opts.help) { console.log(usage()); process.exit(0); }
+
+  let targetPath;
+  try {
+    targetPath = resolveTargetPath(opts.db);
+    assertSafeTarget(targetPath, {
+      allowProduction: opts.allowProduction,
+      allowRealShop: opts.allowRealShop,
+      nodeEnv: process.env.NODE_ENV,
+    });
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    process.exit(1);
+  }
+
+  const confirmed = opts.dryRun ? true : hasConfirmation(opts, ACCEPTED);
+
+  const adapter = new PrismaLibSql({ url: `file:${targetPath}` });
+  const prisma = new PrismaClient({ adapter });
+
+  try {
+    console.log(`Target database: ${targetPath}`);
+    console.log('Cleaning shop data (preserving admin user)...');
+
+    if (opts.dryRun) {
+      const counts = {
+        saleItem: await prisma.saleItem.count(),
+        sale: await prisma.sale.count(),
+        stockAdjust: await prisma.stockAdjust.count(),
+        expense: await prisma.expense.count(),
+        product: await prisma.product.count(),
+        brand: await prisma.brand.count(),
+        category: await prisma.category.count(),
+        setting: await prisma.setting.count(),
+      };
+      console.log('Dry run - no changes made. Would delete:');
+      for (const [k, v] of Object.entries(counts)) console.log(`  ${k}: ${v}`);
+      await prisma.$disconnect();
+      process.exit(0);
+    }
+
+    if (!confirmed) {
+      console.error('error: destructive operation requires explicit confirmation.\n' +
+        `Pass --confirm ${ACCEPTED[0]} (or --yes / --force).`);
+      await prisma.$disconnect();
+      process.exit(1);
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const deletedSaleItems = await tx.saleItem.deleteMany();
+      const deletedSales = await tx.sale.deleteMany();
+      const deletedStockAdjusts = await tx.stockAdjust.deleteMany();
+      const deletedExpenses = await tx.expense.deleteMany();
+      const deletedProducts = await tx.product.deleteMany();
+      const deletedBrands = await tx.brand.deleteMany();
+      const deletedCategories = await tx.category.deleteMany();
+      const deletedSettings = await tx.setting.deleteMany();
+      return { deletedSaleItems, deletedSales, deletedStockAdjusts, deletedExpenses, deletedProducts, deletedBrands, deletedCategories, deletedSettings };
+    });
+
+    console.log('');
+    console.log('✓ Cleanup complete:');
+    console.log('  SaleItems deleted:', result.deletedSaleItems.count);
+    console.log('  Sales deleted:', result.deletedSales.count);
+    console.log('  StockAdjusts deleted:', result.deletedStockAdjusts.count);
+    console.log('  Expenses deleted:', result.deletedExpenses.count);
+    console.log('  Products deleted:', result.deletedProducts.count);
+    console.log('  Brands deleted:', result.deletedBrands.count);
+    console.log('  Categories deleted:', result.deletedCategories.count);
+    console.log('  Settings deleted:', result.deletedSettings.count);
+    console.log('');
+
+    const userCount = await prisma.user.count();
+    console.log('Users preserved:', userCount);
+    console.log('');
+    console.log('✓ Shop is clean and ready for the shopkeeper.');
+    console.log('  Admin login still works.');
+
+    await prisma.$disconnect();
+    process.exit(0);
+  } catch (e) {
+    console.error(e);
+    try { await prisma.$disconnect(); } catch {}
+    process.exit(1);
+  }
+}
+
+main();
