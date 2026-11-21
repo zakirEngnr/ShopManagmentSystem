@@ -1,5 +1,6 @@
 import client from './client.js';
 import { requireIdempotencyKey } from '../utils/idempotency.js';
+import { toResourceId } from '../utils/resourceId.js';
 
 export async function fetchSuppliers({ page = 1, limit = 20, search = '' } = {}) {
   const params = new URLSearchParams();
@@ -81,15 +82,16 @@ export function buildSupplierPaymentPayload(form) {
  * The body is put on the wire UNCHANGED, so a replay of an ambiguous request
  * sends byte for byte the request that may already have been committed.
  *
- * @param {number|string} id - The supplier id.
+ * @param {number|string} id - The supplier id. It must be a positive
+ *   integer: the backend accepts nothing else.
  * @param {object} payload - The request body. It is sent unchanged.
  * @param {string} idempotencyKey - Key of this logical submission.
  */
 export async function recordSupplierPayment(id, payload, idempotencyKey) {
-  if (id == null) throw new Error('Supplier id is required.');
+  const supplierId = toResourceId(id, 'Supplier');
   const key = requireIdempotencyKey(idempotencyKey, 'POST /suppliers/:id/payment');
 
-  const res = await client.post(`/suppliers/${id}/payment`, payload, {
+  const res = await client.post(`/suppliers/${supplierId}/payment`, payload, {
     headers: { 'Idempotency-Key': key },
   });
   const body = res.data;

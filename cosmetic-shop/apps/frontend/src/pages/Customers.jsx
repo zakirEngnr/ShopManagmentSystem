@@ -24,14 +24,19 @@ import {
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useUnresolvedOperations } from '../hooks/useUnresolvedOperations.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
+import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import UnresolvedOperationNotice from '../components/UnresolvedOperationNotice.jsx';
 import UnresolvedOperationsBanner from '../components/UnresolvedOperationsBanner.jsx';
 
 /**
  * Send a manual debt entry. The body is put on the wire unchanged; the
  * customer id comes from the entity that is stored with the operation.
+ *
+ * The entity is NOT converted here: `Number(null)` is 0, which would send the
+ * request to `/customers/0/debt`. The API helper checks the id and refuses a
+ * request that has no customer to target.
  */
-const sendCustomerDebt = (body, key, entity) => recordCustomerDebt(Number(entity), body, key);
+const sendCustomerDebt = (body, key, entity) => recordCustomerDebt(entity, body, key);
 
 const formatCurrency = (value) => {
   if (value === null || value === undefined || value === '') return 'Rs. 0';
@@ -94,6 +99,16 @@ export default function Customers() {
   const [formErrors, setFormErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState(null);
+
+  const invalidate = useInvalidate();
+
+  // Subscribe to customer-domain changes from other components (e.g. a
+  // payment recorded on CustomerLedger) and refetch the customer list,
+  // preserving the current tab, search and page.
+  useDataInvalidation(['customers', 'khata'], () => {
+    requestSeqRef.current += 1;
+    void fetchCustomersPage(searchQuery, false);
+  });
 
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -270,6 +285,7 @@ export default function Customers() {
         await createCustomer(payload);
       }
       handleSave();
+      invalidate(['customers', 'khata', 'dashboard', 'reports']);
     } catch (err) {
       setSubmitError(
         err.response?.data?.error?.message || 'Failed to save person.'
@@ -287,6 +303,7 @@ export default function Customers() {
       await deleteCustomer(deleteTarget.id);
       setDeleteTarget(null);
       setDeleting(null);
+      invalidate(['customers', 'khata', 'dashboard', 'reports']);
       requestSeqRef.current += 1;
       void fetchCustomersPage(searchQuery, false);
       setSuccessMessage('Person deleted successfully.');
@@ -383,6 +400,7 @@ export default function Customers() {
       setSuccessMessage(
         `Debt of ${formatCurrency(transaction.amount)} recorded for ${customer.name || 'the customer'}.`,
       );
+      invalidate(['customers', 'khata', 'dashboard', 'reports']);
       requestSeqRef.current += 1;
       void fetchCustomersPage(searchQuery, false);
       return;

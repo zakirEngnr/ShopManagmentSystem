@@ -29,8 +29,8 @@ export function resetSharedIdempotencyStore() {
  * @param {string} options.operation - The endpoint, e.g. `POST /sales`.
  * @param {string} options.label - The human name of the transaction, e.g.
  *   `sale`. It is used in the messages.
- * @param {Function} options.send - `async (body, key) => result`. It must put
- *   `body` on the wire unchanged.
+ * @param {Function} options.send - `async (body, key, entity) => result`. It
+ *   must put `body` on the wire unchanged and target `entity`.
  *
  * @returns {{
  *   scope: string,
@@ -38,7 +38,7 @@ export function resetSharedIdempotencyStore() {
  *   pending: boolean,
  *   locked: boolean,
  *   outcome: object | null,
- *   submit: (body: object) => Promise<object>,
+ *   submit: (body: object, entity?: string|number|null) => Promise<object>,
  *   retry: () => Promise<object>,
  *   abandon: () => void,
  * }}
@@ -55,9 +55,14 @@ export function useMoneyOperation({ scope, operation, label, send }) {
   // the controller is kept in sync with the current target.
   controller.configure({ scope, operation, label, send });
 
+  // The entity is the customer/supplier the request targets. It is stored
+  // with the operation and handed to `send`, which puts it in the URL
+  // (`POST /suppliers/:id/payment`). It MUST be forwarded: an operation
+  // without an entity would send the request to `/suppliers/0/payment`,
+  // because `Number(null)` is 0.
   const submit = useCallback(
-    async (body) => {
-      const result = await controller.submit(body);
+    async (body, entity = null) => {
+      const result = await controller.submit(body, entity);
       setOutcome(result);
       rerender();
       return result;

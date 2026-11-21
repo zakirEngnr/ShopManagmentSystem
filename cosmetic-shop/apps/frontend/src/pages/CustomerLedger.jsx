@@ -33,20 +33,25 @@ import { computeRunningBalances, computePageAnchor, netBalanceEffect } from '../
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useUnresolvedOperations } from '../hooks/useUnresolvedOperations.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
+import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import UnresolvedOperationNotice from '../components/UnresolvedOperationNotice.jsx';
 import UnresolvedOperationsBanner from '../components/UnresolvedOperationsBanner.jsx';
 
 /**
  * Send a customer payment. The body is put on the wire unchanged; the
  * customer id comes from the entity that is stored with the operation.
+ *
+ * The entity is NOT converted here: `Number(null)` is 0, which would send the
+ * request to `/customers/0/payment`. The API helper checks the id and refuses
+ * a request that has no customer to target.
  */
-const sendCustomerPayment = (body, key, entity) => recordCustomerPayment(Number(entity), body, key);
+const sendCustomerPayment = (body, key, entity) => recordCustomerPayment(entity, body, key);
 
 /**
  * Send a manual debt entry. The body is put on the wire unchanged; the
  * customer id comes from the entity that is stored with the operation.
  */
-const sendCustomerDebt = (body, key, entity) => recordCustomerDebt(Number(entity), body, key);
+const sendCustomerDebt = (body, key, entity) => recordCustomerDebt(entity, body, key);
 
 const formatCurrency = (value) => {
   if (value === null || value === undefined || value === '') return 'Rs. 0';
@@ -185,6 +190,17 @@ export default function CustomerLedger() {
   const customerRequestRef = useRef(null);
   const ledgerCacheRef = useRef(new Map());
 
+  const invalidate = useInvalidate();
+
+  // Subscribe to customer/khata changes from other components (e.g. a credit
+  // sale recorded on POS, a manual debt from Customers) and refetch this
+  // customer's ledger, preserving the current page.
+  useDataInvalidation(['customers', 'khata'], () => {
+    requestSeqRef.current += 1;
+    void fetchCustomerData();
+    void fetchLedger(page, false);
+  });
+
   // One operation per money operation, so a payment and a manual debt entry
   // can never share a key. The scope contains the customer id, so the
   // unresolved state is also visible on the People / Udhaar page, which
@@ -223,18 +239,22 @@ export default function CustomerLedger() {
 
   // One shared customer request: the ledger needs `customer.balance` as the
   // anchor of the running balance, and the page needs the whole customer row.
+  //
+  // Callers that arrive while the request is in flight share it. The entry is
+  // dropped as soon as that request settles - success OR failure - so the
+  // next caller (the invalidation that follows a payment, the explicit
+  // refetch of a success handler, the manual refresh, a retry) issues a
+  // fresh GET instead of replaying the balance from before the mutation.
+  // The identity check keeps a late answer safe: an older request can never
+  // clear the entry of a newer request, not even for another customer.
   const requestCustomer = useCallback(() => {
     const pending = customerRequestRef.current;
     if (pending && pending.customerId === customerId) return pending.promise;
 
     const entry = { customerId, promise: null };
-    entry.promise = fetchCustomer(customerId)
-      .then((data) => data)
-      .catch((err) => {
-        // Allow a retry, but only clear our own entry.
-        if (customerRequestRef.current === entry) customerRequestRef.current = null;
-        throw err;
-      });
+    entry.promise = fetchCustomer(customerId).finally(() => {
+      if (customerRequestRef.current === entry) customerRequestRef.current = null;
+    });
     customerRequestRef.current = entry;
     return entry.promise;
   }, [customerId]);
@@ -435,6 +455,7 @@ export default function CustomerLedger() {
       setSuccessMessage(
         `Payment of ${formatCurrency(transaction.amount)} recorded for ${customer.name || 'the customer'}.`,
       );
+      invalidate(['customers', 'khata', 'dashboard', 'reports']);
       ledgerCacheRef.current.clear();
       requestSeqRef.current += 1;
       void fetchCustomerData();
@@ -545,6 +566,7 @@ export default function CustomerLedger() {
       setSuccessMessage(
         `Debt of ${formatCurrency(transaction.amount)} recorded for ${customer.name || 'the customer'}.`,
       );
+      invalidate(['customers', 'khata', 'dashboard', 'reports']);
       ledgerCacheRef.current.clear();
       requestSeqRef.current += 1;
       void fetchCustomerData();

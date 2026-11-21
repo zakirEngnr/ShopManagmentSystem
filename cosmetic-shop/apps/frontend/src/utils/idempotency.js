@@ -74,6 +74,26 @@ export function createIdempotencyKey() {
 }
 
 /**
+ * An error that was raised BEFORE the request left the browser.
+ *
+ * The server never saw the request, so nothing was committed. Such an error
+ * is a DEFINITIVE outcome - not an ambiguous one - so the idempotency key may
+ * be released and the next submission is a new operation.
+ *
+ * It is used by the guards that refuse a request before it is sent, for
+ * example a missing customer id, which would otherwise become a request to
+ * `/customers/0/payment`.
+ *
+ * @param {string} message - The message shown to the user.
+ * @returns {Error} The error, marked with `requestNotSent`.
+ */
+export function notSentError(message) {
+  const error = new Error(message);
+  error.requestNotSent = true;
+  return error;
+}
+
+/**
  * Validate a key before it is sent.
  *
  * The key is required for every money-writing request: sending the request
@@ -187,6 +207,18 @@ export function definitiveStatusesFor(operation) {
  */
 export function classifyOutcome(error, operation) {
   const response = error?.response;
+
+  // The request never left the browser: the server did not see it, so
+  // nothing was committed. That is a DEFINITIVE outcome, not an ambiguous
+  // one - the key may be released and the next submission is a new operation.
+  if (error?.requestNotSent === true) {
+    return {
+      ambiguous: false,
+      reason: 'not-sent',
+      status: null,
+      code: error?.code ?? null,
+    };
+  }
 
   // No HTTP response at all: the request left the browser but the answer
   // never came back (timeout, dropped connection, aborted request). The
@@ -548,6 +580,7 @@ export function createIdempotencyKeyHolder({ store = createIdempotencyStore() } 
 export default {
   createIdempotencyKey,
   requireIdempotencyKey,
+  notSentError,
   classifyOutcome,
   normalizePayload,
   canonicalize,

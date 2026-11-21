@@ -47,9 +47,15 @@ function depsChanged(previous, next) {
  *
  * @param {Function} Component - The function component under test.
  * @param {object} [props] - The props of the component.
+ * @param {object} [options]
+ * @param {Map} [options.contexts] - The values React context objects resolve
+ *   to, keyed by the context object itself. A context that is not in the map
+ *   resolves to `undefined`, exactly as before. This lets a component that
+ *   reads a router context (`useParams`, `useNavigate`, `useLocation`) be
+ *   driven without a router.
  * @returns {object} The harness.
  */
-export function createHarness(Component, props = {}) {
+export function createHarness(Component, props = {}, options = {}) {
   let hooks = [];
   let hookIndex = 0;
   let dirty = false;
@@ -57,6 +63,7 @@ export function createHarness(Component, props = {}) {
   let renderCount = 0;
   let currentProps = props;
   let idCounter = 0;
+  const contexts = options.contexts instanceof Map ? options.contexts : null;
 
   const dispatcher = {
     useState(initial) {
@@ -100,6 +107,25 @@ export function createHarness(Component, props = {}) {
       }
       return hook.callback;
     },
+    useReducer(reducer, initialArg, init) {
+      const index = hookIndex++;
+      if (hooks.length <= index) {
+        hooks[index] = {
+          state: typeof init === 'function' ? init(initialArg) : initialArg,
+          dispatch: null,
+        };
+      }
+      const hook = hooks[index];
+      if (!hook.dispatch) {
+        hook.dispatch = (action) => {
+          const next = reducer(hook.state, action);
+          if (Object.is(next, hook.state)) return;
+          hook.state = next;
+          dirty = true;
+        };
+      }
+      return [hook.state, hook.dispatch];
+    },
     useEffect(effect, deps) {
       const index = hookIndex++;
       if (hooks.length <= index) hooks[index] = { effect: undefined, deps: undefined, has: false, cleanup: undefined };
@@ -114,7 +140,10 @@ export function createHarness(Component, props = {}) {
     useLayoutEffect(effect, deps) { dispatcher.useEffect(effect, deps); },
     useInsertionEffect(effect, deps) { dispatcher.useEffect(effect, deps); },
     useId() { idCounter += 1; return `:r${idCounter}:`; },
-    useContext() { return undefined; },
+    useContext(context) {
+      if (contexts && contexts.has(context)) return contexts.get(context);
+      return undefined;
+    },
     useDebugValue() {},
     useImperativeHandle() {},
     useTransition() { return [false, (scope) => scope()]; },
@@ -179,6 +208,15 @@ export function createHarness(Component, props = {}) {
     setProps(nextProps) {
       currentProps = { ...currentProps, ...nextProps };
       this.flush();
+    },
+
+    /**
+     * Render again without a state update. Needed when the value of a context
+     * changed (for example the `:id` of the route) and the component has to
+     * re-read it.
+     */
+    forceRender() {
+      render();
     },
 
     /** Render again while a state update is pending. */

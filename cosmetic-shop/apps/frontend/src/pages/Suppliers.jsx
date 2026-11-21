@@ -28,6 +28,7 @@ import {
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useUnresolvedOperations } from '../hooks/useUnresolvedOperations.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
+import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import UnresolvedOperationNotice from '../components/UnresolvedOperationNotice.jsx';
 import UnresolvedOperationsBanner from '../components/UnresolvedOperationsBanner.jsx';
 
@@ -38,9 +39,13 @@ import UnresolvedOperationsBanner from '../components/UnresolvedOperationsBanner
 /**
  * Send a supplier payment. The body is put on the wire unchanged; the
  * supplier id comes from the entity that is stored with the operation.
+ *
+ * The entity is NOT converted here: `Number(null)` is 0, which would send the
+ * request to `/suppliers/0/payment`. The API helper checks the id and
+ * refuses a request that has no supplier to target.
  */
 const sendSupplierPayment = (body, key, entity) =>
-  recordSupplierPayment(Number(entity), body, key);
+  recordSupplierPayment(entity, body, key);
 
 const formatCurrency = (value) => {
   if (value === null || value === undefined || value === '') return 'Rs. 0';
@@ -171,6 +176,15 @@ export default function Suppliers() {
   const [paying, setPaying] = useState(false);
   const [paymentError, setPaymentError] = useState(null);
 
+  const invalidate = useInvalidate();
+
+  // Subscribe to supplier/khata changes from other components (e.g. a credit
+  // purchase recorded on Purchases) and refetch the supplier list, preserving
+  // the current search and page.
+  useDataInvalidation(['suppliers', 'khata'], () => {
+    void loadSuppliers(false);
+  });
+
   // The idempotency key AND the payload of the payment that is being
   // recorded. A retry reuses both, so the payable is not reduced twice.
   // The scope contains the supplier id, so a payment for one supplier can
@@ -268,6 +282,7 @@ export default function Suppliers() {
       await createSupplier(form);
       setSuccessMessage('Supplier added successfully.');
       closeModal();
+      invalidate(['suppliers', 'dashboard', 'reports']);
       setPage(1);
       await loadSuppliers(true);
     } catch (error) {
@@ -342,6 +357,7 @@ export default function Suppliers() {
       setPaymentForm({ amount: '', description: '' });
       setPaymentErrors({});
       setPaymentError(null);
+      invalidate(['suppliers', 'khata', 'dashboard', 'reports']);
       setPage(1);
       void loadSuppliers(true);
       return;

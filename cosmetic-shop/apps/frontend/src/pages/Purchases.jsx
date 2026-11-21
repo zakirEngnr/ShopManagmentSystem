@@ -23,6 +23,7 @@ import { fetchBrands } from '../api/brands';
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useUnresolvedOperations } from '../hooks/useUnresolvedOperations.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
+import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import UnresolvedOperationNotice from '../components/UnresolvedOperationNotice.jsx';
 import UnresolvedOperationsBanner from '../components/UnresolvedOperationsBanner.jsx';
 import PurchaseDetailModal from '../components/PurchaseDetailModal.jsx';
@@ -109,6 +110,15 @@ export default function Purchases() {
   const purchaseRequestSeqRef = useRef(0);
   const [formError, setFormError] = useState(null);
   const [successMessage, setSuccessMessage] = useState(null);
+
+  const invalidate = useInvalidate();
+
+  // Subscribe to supplier/khata/purchases changes from other components and
+  // refresh the purchase list, preserving the current page, search and
+  // supplier filter.
+  useDataInvalidation(['suppliers', 'khata', 'purchases'], () => {
+    void loadPurchases();
+  });
 
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [purchaseForm, setPurchaseForm] = useState({ supplierId: '', items: [getEmptyItem()] });
@@ -261,6 +271,7 @@ export default function Purchases() {
       setPurchaseForm({ supplierId: '', items: [getEmptyItem()] });
       setPurchaseModalOpen(false);
       setSubmitError(null);
+      invalidate(['suppliers', 'purchases', 'products', 'inventory', 'khata', 'dashboard', 'reports']);
       await loadPurchases();
       await loadReferenceData();
       return;

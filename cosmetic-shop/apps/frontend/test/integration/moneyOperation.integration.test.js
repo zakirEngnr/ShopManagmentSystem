@@ -20,9 +20,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { startDisposableBackend, installLosingAdapter } from '../support/disposableBackend.js';
+import { createHarness } from '../support/reactHarness.js';
 
 import { createMoneyOperation, MONEY_OUTCOME } from '../../src/utils/moneyOperation.js';
 import { createIdempotencyStore } from '../../src/utils/idempotencyStore.js';
+import {
+  useMoneyOperation,
+  resetSharedIdempotencyStore,
+} from '../../src/hooks/useMoneyOperation.js';
 import client from '../../src/api/client.js';
 import { createSale } from '../../src/api/sales.js';
 import { createPurchase, buildPurchasePayload } from '../../src/api/purchases.js';
@@ -131,6 +136,31 @@ async function runAmbiguousScenario({
 /* ------------------------------------------------------------------ */
 /* the five money-writing workflows                                     */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Render a probe that exposes the money operation of the REAL React binding.
+ *
+ * @param {object} options - The options of `useMoneyOperation`.
+ * @returns {{harness: object, operation: object}} The harness and the
+ *   operation. The operation is a getter, so it is always the latest one.
+ */
+function renderOperation(options) {
+  let captured = null;
+
+  function Probe() {
+    captured = useMoneyOperation(options);
+    return null;
+  }
+
+  const harness = createHarness(Probe);
+
+  return {
+    harness,
+    get operation() {
+      return captured;
+    },
+  };
+}
 
 test('POST /sales: a lost response cannot become a second sale', async () => {
   const before = backend.row('SELECT stock FROM "Product" WHERE sku = ?', 'AUD-001').stock;
@@ -518,4 +548,56 @@ test('an explicit abandonment releases the operation, and the next one is a new 
   });
   assert.equal(next.outcome, MONEY_OUTCOME.SENT);
   assert.equal(controller.getUnresolved(), null);
+});
+
+/**
+ * The scenario of the shop owner who records a payment for a supplier.
+ *
+ * It goes through the REAL React binding, the REAL API helper and the REAL
+ * backend. The binding used to drop the entity of the operation, so the
+ * request went to `/suppliers/0/payment` and the backend refused it with
+ * `Validation failed: id: invalid string`.
+ */
+test('the supplier payment of the page reaches the supplier it targets', async () => {
+  const created = await backend.api('POST', '/suppliers', {
+    name: 'End To End Payable Supplier',
+    phone: '03001236677',
+  });
+  assert.equal(created.status, 201);
+  const supplierId = created.body.supplier.id;
+
+  // Give the supplier a payable.
+  await backend.api('POST', '/purchases', {
+    supplierId,
+    items: [{ productId: 1, quantity: 4, unitCost: 10 }],
+  });
+  const payable = backend.row('SELECT balance FROM "Supplier" WHERE id = ?', supplierId).balance;
+  assert.equal(payable, 40);
+
+  losing.lose = false;
+  resetSharedIdempotencyStore();
+
+  const handle = renderOperation({
+    scope: `supplier-payment:${supplierId}`,
+    operation: 'POST /suppliers/:id/payment',
+    label: 'payment',
+    send: (body, key, entity) => recordSupplierPayment(entity, body, key),
+  });
+
+  const outcome = await handle.operation.submit(
+    buildSupplierPaymentPayload({ amount: 15, description: 'end to end payment' }),
+    supplierId,
+  );
+
+  assert.equal(outcome.outcome, MONEY_OUTCOME.SENT, outcome.message ?? 'the payment must be recorded');
+  assert.equal(
+    backend.row('SELECT COUNT(*) c FROM "SupplierPayment" WHERE "supplierId" = ?', supplierId).c,
+    1,
+    'exactly one payment must exist',
+  );
+  assert.equal(
+    backend.row('SELECT balance FROM "Supplier" WHERE id = ?', supplierId).balance,
+    payable - 15,
+    'the payable must be reduced once',
+  );
 });

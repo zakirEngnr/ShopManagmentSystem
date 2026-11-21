@@ -9,6 +9,7 @@ import { createSale } from '../api/sales';
 import { fetchCustomers } from '../api/customers';
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
+import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import { toPaisa, fromPaisa, toRupees, formatPaisa } from '../utils/money.js';
 import { validateCashTender, changePaisa } from '../utils/cashTender.js';
 import { createBarcodeLookup, BARCODE_STATUS, INITIAL_BARCODE_STATE } from '../utils/barcodeLookup.js';
@@ -100,6 +101,7 @@ export default function POS() {
   const barcodeInputRef = useRef(null);
   const messageTimerRef = useRef(null);
 
+  const invalidate = useInvalidate();
 
   // The idempotency key AND the payload of the current checkout. A retry of
   // the same checkout reuses both, so the backend returns the original sale
@@ -186,6 +188,13 @@ export default function POS() {
       }
     }
   }, []);
+
+  // Subscribe to customer/khata/sales changes from other components (e.g. a
+  // customer payment recorded on CustomerLedger) and refresh products so
+  // stock badges stay accurate. Preserves the active search and type filter.
+  useDataInvalidation(['customers', 'khata', 'sales'], () => {
+    void fetchProductList(searchQuery, productType);
+  });
 
   useEffect(() => {
     mounted.current = true;
@@ -349,6 +358,7 @@ export default function POS() {
     setPaymentMethod('');
     setCashReceived('');
     setSelectedCustomer(null);
+    
     setCustomerSearch('');
   }, []);
 
@@ -439,6 +449,7 @@ const cashChangePaisa =
 
       setSaleSuccess({ ...sale, customer });
       clearCart();
+      invalidate(['customers', 'sales', 'khata', 'dashboard', 'reports']);
       // Refresh products after a confirmed successful sale so stock badges
       // reflect the decremented stock from the backend. Preserves the active
       // search and product-type filters. Errors here do not affect the sale

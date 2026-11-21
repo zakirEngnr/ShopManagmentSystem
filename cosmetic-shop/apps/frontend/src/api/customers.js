@@ -1,5 +1,6 @@
 import client from './client.js';
 import { requireIdempotencyKey } from '../utils/idempotency.js';
+import { toResourceId } from '../utils/resourceId.js';
 
 /**
  * Customer (Khata) API helpers.
@@ -200,16 +201,17 @@ export function buildCustomerDebtPayload(form) {
  * The body is put on the wire UNCHANGED, so a replay of an ambiguous request
  * sends byte for byte the request that may already have been committed.
  *
- * @param {number|string} id - customer id
+ * @param {number|string} id - customer id. It must be a positive integer:
+ *   the backend accepts nothing else.
  * @param {object} payload - The request body. It is sent unchanged.
  * @param {string} idempotencyKey - Key of this logical submission.
  * @returns { transaction, customer }
  */
 export async function recordCustomerPayment(id, payload, idempotencyKey) {
-  if (id == null) throw new Error('Customer id is required to record a payment.');
+  const customerId = toResourceId(id, 'Customer');
   const key = requireIdempotencyKey(idempotencyKey, 'POST /customers/:id/payment');
 
-  const res = await client.post(`/customers/${id}/payment`, payload, {
+  const res = await client.post(`/customers/${customerId}/payment`, payload, {
     headers: { 'Idempotency-Key': key },
   });
 
@@ -233,16 +235,17 @@ export async function recordCustomerPayment(id, payload, idempotencyKey) {
  * The body is put on the wire UNCHANGED, so a replay of an ambiguous request
  * sends byte for byte the request that may already have been committed.
  *
- * @param {number|string} id - customer id
+ * @param {number|string} id - customer id. It must be a positive integer:
+ *   the backend accepts nothing else.
  * @param {object} payload - The request body. It is sent unchanged.
  * @param {string} idempotencyKey - Key of this logical submission.
  * @returns { transaction, customer }
  */
 export async function recordCustomerDebt(id, payload, idempotencyKey) {
-  if (id == null) throw new Error('Customer id is required to record a debt entry.');
+  const customerId = toResourceId(id, 'Customer');
   const key = requireIdempotencyKey(idempotencyKey, 'POST /customers/:id/debt');
 
-  const res = await client.post(`/customers/${id}/debt`, payload, {
+  const res = await client.post(`/customers/${customerId}/debt`, payload, {
     headers: { 'Idempotency-Key': key },
   });
 
