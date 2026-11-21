@@ -16,12 +16,16 @@ import { getDatabaseHealthSummary } from '../services/databaseHealth.service.js'
 const router = Router();
 
 router.get('/health', (_req, res) => {
+  const database = getDatabaseHealthSummary();
+
   res.json({
-    ok: true,
+    // The answer is truthful: it is ok:false when the shop data cannot be
+    // served - for example when the database file is missing.
+    ok: database.compatible !== false,
     service: 'cosmetic-shop-backend',
     time: new Date().toISOString(),
     // Only a summary: no path, no file name, no detail of the file system.
-    database: getDatabaseHealthSummary(),
+    database,
   });
 });
 

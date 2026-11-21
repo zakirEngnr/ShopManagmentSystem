@@ -3,6 +3,7 @@ import { loginSchema, emailChangeSchema, passwordChangeSchema } from '../schemas
 import {
   login as loginService,
   getUserById,
+  revokeUserTokens,
   changeEmail as changeEmailService,
   changePassword as changePasswordService,
 } from '../services/auth.service.js';
@@ -49,4 +50,14 @@ export async function changePassword(req, res, next) {
   }
 }
 
-export default { login, me, changeEmail, changePassword };
+export async function logout(req, res, next) {
+  try {
+    const userId = req.user.userId;
+    await revokeUserTokens(userId);
+    res.json({ ok: true, message: 'Logged out successfully' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export default { login, me, changeEmail, changePassword, logout };

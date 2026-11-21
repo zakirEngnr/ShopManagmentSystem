@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -9,7 +10,67 @@ import apiRoutes from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const FRONTEND_DIST = path.resolve(__dirname, '../../frontend/dist');
+
+/**
+ * The production build of the frontend, as this backend serves it.
+ */
+export const FRONTEND_DIST = path.resolve(__dirname, '../../frontend/dist');
+
+/**
+ * The entrypoint of the production build of the frontend.
+ */
+export const FRONTEND_INDEX = path.join(FRONTEND_DIST, 'index.html');
+
+/**
+ * Inspect the production build of the frontend.
+ *
+ * The backend serves the application UI from this directory. A build that is
+ * missing or unreadable means the shop opens a JSON 404 instead of its
+ * interface, so the state of the build has to be known BEFORE the server
+ * starts listening.
+ *
+ * Nothing is created and nothing is written here: the build is only read.
+ *
+ * @param {object} [options]
+ * @param {string} [options.indexPath] - The entrypoint to inspect.
+ * @returns {{ok: boolean, exists: boolean, isFile: boolean, readable: boolean, path: string, reason: string|null}}
+ */
+export function inspectFrontendBuild(options = {}) {
+  const indexPath = options.indexPath ?? FRONTEND_INDEX;
+
+  let stat;
+  try {
+    stat = fs.statSync(indexPath);
+  } catch {
+    return {
+      ok: false, exists: false, isFile: false, readable: false, path: indexPath, reason: 'missing',
+    };
+  }
+
+  if (!stat.isFile()) {
+    return {
+      ok: false, exists: true, isFile: false, readable: false, path: indexPath, reason: 'not-a-file',
+    };
+  }
+
+  let readable = false;
+  try {
+    fs.accessSync(indexPath, fs.constants.R_OK);
+    readable = true;
+  } catch {
+    readable = false;
+  }
+
+  if (!readable) {
+    return {
+      ok: false, exists: true, isFile: true, readable: false, path: indexPath, reason: 'not-readable',
+    };
+  }
+
+  return {
+    ok: true, exists: true, isFile: true, readable: true, path: indexPath, reason: null,
+  };
+}
 
 // Inside app.use('/uploads', ...) Express strips the mount prefix, so req.path
 // is '/<name>' (not '/uploads/<name>'). Match the image name only.

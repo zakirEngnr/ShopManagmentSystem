@@ -1,8 +1,11 @@
 // The compatibility of the database the application is about to use.
 //
 // The application must not silently serve a database it cannot work with.
-// Two independent questions are answered:
+// Three independent questions are answered:
 //
+//   * PRESENCE - does the database file exist at all? A database that does
+//     not exist is NOT healthy: every business query would fail with
+//     "no such table". The application refuses to start.
 //   * STRUCTURE - are all the tables and columns of prisma/schema.prisma
 //     present? If not, the application cannot work and it must not start.
 //   * BOOKKEEPING - is the migration history of the database in sync with the
@@ -13,10 +16,13 @@
 //
 // Migrations are NEVER applied from here. This module only reports.
 import fs from 'node:fs';
+import path from 'node:path';
 
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import { resolveDatabaseFilePath } from '../utils/databasePath.js';
+import { BACKUP_DIR } from './backup.service.js';
+import { LISTED_BACKUP_REGEX } from '../utils/backupFiles.js';
 import {
   inspectDatabaseCompatibility,
   listRepositoryMigrations,
@@ -26,9 +32,91 @@ import {
 let lastCheck = null;
 
 /**
+ * How many backups of the shop are in the backup directory.
+ *
+ * The directory is only READ here: a health check must not create anything.
+ */
+function countBackupFiles(directory) {
+  try {
+    if (!fs.existsSync(directory)) return 0;
+    return fs.readdirSync(directory).filter((name) => LISTED_BACKUP_REGEX.test(name)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Look for the traces of a shop database that has disappeared.
+ *
+ * A missing database is either a NEW installation (there was never a shop
+ * database) or a shop database that unexpectedly vanished (there are backups
+ * or recovery copies). The two need completely different instructions: the
+ * first may be initialised, the second must be RESTORED. Creating a new
+ * database in the second case would throw away the shop data that is still
+ * in the backups.
+ *
+ * @param {string} databasePath - The path the database should have.
+ * @returns {string[]} The evidence, empty for a new installation.
+ */
+export function findShopDatabaseEvidence(databasePath) {
+  const evidence = [];
+
+  const backups = countBackupFiles(BACKUP_DIR);
+  if (backups > 0) {
+    evidence.push(`${backups} backup(s) in ${BACKUP_DIR}`);
+  }
+
+  try {
+    const directory = path.dirname(databasePath);
+    const base = path.basename(databasePath);
+    const copies = fs
+      .readdirSync(directory)
+      .filter((name) => name.startsWith(`${base}.pre-`));
+    if (copies.length > 0) {
+      evidence.push(`${copies.length} recovery copy/copies next to the database`);
+    }
+  } catch {
+    /* the directory may not exist */
+  }
+
+  return evidence;
+}
+
+/**
+ * The instructions for a database file that does not exist.
+ *
+ * @param {string} databasePath - The path the database should have.
+ * @returns {{kind: string, evidence: string[], message: string}}
+ */
+export function describeMissingDatabase(databasePath) {
+  const evidence = findShopDatabaseEvidence(databasePath);
+
+  if (evidence.length > 0) {
+    return {
+      kind: 'lost-shop-database',
+      evidence,
+      message:
+        `The database of the shop is missing (${databasePath}), but ${evidence.join(' and ')} `
+        + 'were found. Do NOT create a new database: the shop data may still be in those backups. '
+        + 'Stop the application and restore the most recent backup with: '
+        + 'cd apps/backend && node scripts/restore-backup.mjs <backup-file>',
+    };
+  }
+
+  return {
+    kind: 'new-installation',
+    evidence,
+    message:
+      `The database of the shop does not exist yet (${databasePath}). `
+      + 'This looks like a new installation. Create the database and the admin account with: '
+      + 'cd apps/backend && pnpm prisma:deploy && pnpm prisma:seed',
+  };
+}
+
+/**
  * Check the database the application is configured to use.
  *
- * @returns {Promise<object>} { ok, errors, warnings, structure, history }
+ * @returns {Promise<object>} { ok, errors, warnings, structure, history, missing }
  */
 export async function checkDatabaseHealth(options = {}) {
   const databaseUrl = options.databaseUrl ?? env.DATABASE_URL;
@@ -44,20 +132,25 @@ export async function checkDatabaseHealth(options = {}) {
       warnings: [],
       structure: null,
       history: null,
+      missing: false,
     };
   }
 
   if (!fs.existsSync(databasePath)) {
-    // A database that does not exist yet is created by the migrations; there
-    // is nothing to check.
+    // A database that does not exist is NEVER healthy: the application would
+    // start and every business query would fail with "no such table". The
+    // database is NOT created here - the operator decides whether to create a
+    // new one or to restore a backup.
+    const recovery = describeMissingDatabase(databasePath);
     const result = {
-      ok: true,
+      ok: false,
       databasePath,
-      errors: [],
+      errors: [recovery.message],
       warnings: [],
-      structure: { compatible: true, missingTables: [], missingColumns: [], extraTables: [] },
+      structure: { compatible: false, missingTables: [], missingColumns: [], extraTables: [] },
       history: { unrecorded: [], failed: [], applied: [] },
       missing: true,
+      recovery,
     };
     lastCheck = result;
     return result;
@@ -126,14 +219,44 @@ export async function checkDatabaseHealth(options = {}) {
 }
 
 /**
+ * True when the given database file does not exist.
+ *
+ * The answer is always live: the file can disappear while the application is
+ * running, and a health answer that is based on a cached check would then be
+ * a lie.
+ *
+ * @param {string} [databasePath] - The file to check. Defaults to the
+ *   database of the application.
+ * @returns {boolean} True when the file does not exist.
+ */
+export function isDatabaseFileMissing(databasePath = null) {
+  try {
+    const target = databasePath ?? resolveDatabaseFilePath(env.DATABASE_URL);
+    return !fs.existsSync(target);
+  } catch {
+    // The URL cannot be resolved: the startup check reports that.
+    return false;
+  }
+}
+
+/**
  * The state of the database for the health endpoint. It never contains a
  * path, a file name or any other detail of the file system.
  */
 export function getDatabaseHealthSummary() {
-  if (!lastCheck) return { compatible: null, pendingMigrations: 0 };
+  // The summary describes the database the application last checked. In the
+  // application that is always the database of the shop itself; the fallback
+  // is the configured DATABASE_URL.
+  const checkedPath = lastCheck?.databasePath ?? null;
+  const missing = isDatabaseFileMissing(checkedPath ?? undefined);
+  const compatible = lastCheck ? lastCheck.ok : null;
+
   return {
-    compatible: lastCheck.ok,
-    pendingMigrations: lastCheck.history?.unrecorded?.length ?? 0,
+    // A database that does not exist is never compatible, whatever the last
+    // check said.
+    compatible: missing ? false : compatible,
+    missing,
+    pendingMigrations: lastCheck?.history?.unrecorded?.length ?? 0,
   };
 }
 
@@ -151,4 +274,7 @@ export default {
   checkDatabaseHealth,
   getDatabaseHealthSummary,
   reportDatabaseHealth,
+  isDatabaseFileMissing,
+  describeMissingDatabase,
+  findShopDatabaseEvidence,
 };
