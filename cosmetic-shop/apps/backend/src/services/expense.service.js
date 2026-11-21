@@ -167,11 +167,15 @@ export async function getExpense(id) {
 export async function updateExpense(id, data) {
   const existing = await prisma.expense.findUnique({ where: { id } });
   if (!existing) throw httpError(404, 'Expense not found');
+  // Archived expenses are read-only: they must be restored before they can be
+  // edited again. This mirrors the guard in deleteExpense.
+  if (existing.deletedAt) throw httpError(404, 'Expense not found');
 
   const payload = {};
 
   if (data.date !== undefined) payload.date = parseDateValue(data.date, 'date') ?? new Date();
   if (data.category !== undefined) payload.category = data.category;
+  if (data.expenseName !== undefined) payload.expenseName = data.expenseName?.trim() || null;
   if (data.description !== undefined) payload.description = data.description.trim();
   if (data.amount !== undefined) {
     const amount = Number(data.amount);
@@ -183,15 +187,20 @@ export async function updateExpense(id, data) {
   }
 
   try {
-    // Preserve the previous expense state before applying the update.
-    await prisma.expenseHistory.create({
-      data: {
-        expenseId: id,
-        action: 'UPDATE',
-        snapshot: JSON.stringify(existing),
-      },
+    // The update and its audit row belong to the same unit of work: if either
+    // write fails the transaction rolls both back. The snapshot was read above,
+    // before the transaction, so the update can run first.
+    return await prisma.$transaction(async (tx) => {
+      const updated = await tx.expense.update({ where: { id }, data: payload });
+      await tx.expenseHistory.create({
+        data: {
+          expenseId: id,
+          action: 'UPDATE',
+          snapshot: JSON.stringify(existing),
+        },
+      });
+      return updated;
     });
-    return await prisma.expense.update({ where: { id }, data: payload });
   } catch (err) {
     mapPrismaError(err, { entity: 'Expense' });
   }
