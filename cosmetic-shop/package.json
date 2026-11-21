@@ -6,10 +6,9 @@
   "scripts": {
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
     "dev:backend": "pnpm --filter backend dev",
-    "dev:web": "pnpm --filter web dev",
-    "dev:desktop": "pnpm --filter desktop dev",
+    "dev:web": "pnpm --filter frontend dev",
     "db:generate": "pnpm --filter backend prisma:generate",
-    "db:migrate": "pnpm --filter backend prisma:migrate",
+    "db:migrate": "pnpm --filter backend prisma:deploy",
     "db:seed": "pnpm --filter backend prisma:seed",
     "db:studio": "pnpm --filter backend prisma:studio"
   },
