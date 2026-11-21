@@ -1,0 +1,4 @@
+Baseline backend test results (before fix/must-fix-issues tasks)
+Runner: node --test (per README), JWT_SECRET and NODE_ENV=test set, temp DBs via test-support/tempDb.js.
+Result: tests 275, pass 275, fail 0, cancelled 0, skipped 0.
+Already-failing tests: none.
