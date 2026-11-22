@@ -31,7 +31,7 @@ directory (e.g. `/home/.../sandbox` or `/opt/...`), never under `/tmp`. The
 roots` treats the entire OS temp directory as a disposable root, so a sandbox
 placed under `/tmp` causes that test to fail (the test path is considered
 disposable). Expected backend result when run at a non-`/tmp` location: all
-tests pass except the 5 known class-A failures.
+tests pass when the sandbox is outside the OS temp directory.
 
 ```
 /tmp/opencode/sandbox/        # copy of cosmetic-shop/ including uncommitted work
