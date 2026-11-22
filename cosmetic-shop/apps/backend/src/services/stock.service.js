@@ -12,7 +12,12 @@ export async function adjustStock(userId, data) {
   }
 
   return await prisma.$transaction(async (tx) => {
-    const storedUnitCost = delta > 0 ? (unitCost ?? null) : null;
+    // For negative adjustments (write-offs), snapshot the product's current
+    // costPrice so the loss can be valued later without guessing. Positive
+    // adjustments (stock-in) keep the caller-supplied unitCost.
+    const storedUnitCost = delta > 0
+      ? (unitCost ?? null)
+      : (product.costPrice ?? null);
 
     const adjustment = await tx.stockAdjust.create({
       data: { productId, delta, reason, unitCost: storedUnitCost },
