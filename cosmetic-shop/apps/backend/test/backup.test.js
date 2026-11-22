@@ -102,6 +102,13 @@ test('GET /api/backups returns an empty list when no backups exist', async () =>
   assert.equal(res.body.backups.length, 0);
 });
 
+test('GET /api/backups reports whether an external copy directory is configured', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('GET', '/api/backups', { token });
+  assert.equal(res.status, 200);
+  assert.equal(typeof res.body.externalCopyConfigured, 'boolean');
+});
+
 test('POST /api/backups creates a verified backup and GET lists it', async () => {
   const { token } = await createUserAndToken();
   const createRes = await call('POST', '/api/backups', { token });

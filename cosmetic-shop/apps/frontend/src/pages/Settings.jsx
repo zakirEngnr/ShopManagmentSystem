@@ -146,6 +146,7 @@ export default function Settings() {
   const [backupCreating, setBackupCreating] = useState(false);
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState('');
+  const [externalCopyConfigured, setExternalCopyConfigured] = useState(true);
 
   const [themePreference, setThemePreference] = useState(() => getStoredSettings().theme);
   const [themeSaved, setThemeSaved] = useState(false);
@@ -241,6 +242,7 @@ export default function Settings() {
       const data = response?.data ?? null;
       const list = Array.isArray(data?.backups) ? data.backups : Array.isArray(data) ? data : [];
       setBackups(list);
+      setExternalCopyConfigured(data?.externalCopyConfigured !== false);
     } catch (error) {
       const status = error?.response?.status;
       if (status === 404) {
@@ -489,6 +491,15 @@ export default function Settings() {
             <div className="flex items-center gap-2 font-medium">
               <AlertCircle className="h-4 w-4" />
               {backupError}
+            </div>
+          </div>
+        )}
+
+        {!externalCopyConfigured && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-300">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertCircle className="h-4 w-4" />
+              Backups are stored on the same disk as your data. Set an external drive.
             </div>
           </div>
         )}

@@ -6,12 +6,13 @@ import {
   listBackups as listBackupsService,
   BACKUP_FILE_NAME_REGEX,
   BACKUP_DIR,
+  BACKUP_COPY_DIR,
 } from '../services/backup.service.js';
 
 export async function listBackups(req, res, next) {
   try {
     const backups = await listBackupsService();
-    res.json({ ok: true, backups });
+    res.json({ ok: true, backups, externalCopyConfigured: !!BACKUP_COPY_DIR });
   } catch (err) {
     next(err);
   }
