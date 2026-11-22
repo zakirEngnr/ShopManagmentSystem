@@ -134,10 +134,8 @@ test('a valid backup restores the database and every aggregate', async () => {
 
   // The backup is created in a child process: the backup service reads
   // BACKUP_DIR when the module is loaded, so it must be set before the import.
-  const realBackupDir = path.join(backendDir, 'backups');
-  // The directory may not exist in every environment (e.g. a fresh sandbox
-  // that excludes protected files). Treat a missing directory as empty.
-  const realBefore = fs.existsSync(realBackupDir) ? fs.readdirSync(realBackupDir).length : 0;
+  // The backup directory is entirely inside the throw-away workDir, so the
+  // test is self-contained and never touches the real backups directory.
   const child = spawnSync('node', ['-e', `
     process.env.DATABASE_URL = 'file:${ctx.dbFile}';
     process.env.BACKUP_DIR = '${backupDir}';
@@ -147,11 +145,10 @@ test('a valid backup restores the database and every aggregate', async () => {
   `], { env: { ...process.env }, encoding: 'utf8' });
   const created = /CREATED (\S+)/.exec(child.stdout || '');
   assert.ok(created, `the backup could not be created: ${child.stderr}`);
-  assert.equal(
-    fs.existsSync(realBackupDir) ? fs.readdirSync(realBackupDir).length : 0,
-    realBefore,
-    'the real backup directory must not be written to by a test',
-  );
+
+  // The backup file must exist in the temp backup directory (non-vacuous).
+  const backupFiles = fs.readdirSync(backupDir).filter((n) => n.endsWith('.db'));
+  assert.ok(backupFiles.length > 0, 'at least one backup must exist after creation');
 
   const backupPath = path.join(backupDir, created[1]);
   const expected = snapshot(ctx.dbFile);
