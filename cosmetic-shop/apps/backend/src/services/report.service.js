@@ -130,6 +130,7 @@ async function aggregateCogs(gte, lte) {
   const rows = await prisma.$queryRawUnsafe(
     `SELECT
        COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN "unitCost" * "quantity" ELSE 0 END), 0) AS cogs,
+       COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN "total" ELSE 0 END), 0) AS knownRevenue,
        COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN "total" ELSE 0 END), 0) AS costUnknownRevenue,
        COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN 1 ELSE 0 END), 0) AS costUnknownItemCount
      FROM "SaleItem"
@@ -142,6 +143,7 @@ async function aggregateCogs(gte, lte) {
   const row = rows[0];
   return {
     cogs: toMoney(row?.cogs ?? 0),
+    knownRevenue: toMoney(row?.knownRevenue ?? 0),
     costUnknownRevenue: toMoney(row?.costUnknownRevenue ?? 0),
     costUnknownItemCount: Number(row?.costUnknownItemCount ?? 0),
   };
@@ -230,13 +232,14 @@ export async function getDailyReport(dateString, tz) {
   const netSales = revenue;
   const cogsResult = await aggregateCogs(gte, lte);
   const cogs = cogsResult.cogs;
+  const knownRevenue = cogsResult.knownRevenue;
   const costUnknownRevenue = cogsResult.costUnknownRevenue;
   const costUnknownItemCount = cogsResult.costUnknownItemCount;
   const expenses = await aggregateExpenses(date, date);
   const stockLossResult = await aggregateStockLosses(gte, lte);
   const stockLosses = stockLossResult.stockLosses;
   const stockLossUnknownCount = stockLossResult.stockLossUnknownCount;
-  const grossProfit = toMoney(netSales - cogs);
+  const grossProfit = toMoney(knownRevenue - cogs);
   const profitIsComplete = costUnknownItemCount === 0 && stockLossUnknownCount === 0;
   const netProfit = toMoney(grossProfit - expenses - stockLosses);
   const totalReceivables = await aggregateTotalReceivables();
@@ -283,13 +286,14 @@ export async function getPnlReport(fromDate, toDate, tz) {
   const netSales = revenue;
   const cogsResult = await aggregateCogs(gte, lte);
   const cogs = cogsResult.cogs;
+  const knownRevenue = cogsResult.knownRevenue;
   const costUnknownRevenue = cogsResult.costUnknownRevenue;
   const costUnknownItemCount = cogsResult.costUnknownItemCount;
   const expenses = await aggregateExpenses(from, to);
   const stockLossResult = await aggregateStockLosses(gte, lte);
   const stockLosses = stockLossResult.stockLosses;
   const stockLossUnknownCount = stockLossResult.stockLossUnknownCount;
-  const grossProfit = toMoney(netSales - cogs);
+  const grossProfit = toMoney(knownRevenue - cogs);
   const profitIsComplete = costUnknownItemCount === 0 && stockLossUnknownCount === 0;
   const netProfit = toMoney(grossProfit - expenses - stockLosses);
   const totalReceivables = await aggregateTotalReceivables();

@@ -201,9 +201,9 @@ test('T1 daily report totals', async () => {
   assert.equal(report.netSales, 290);
   assert.equal(report.netSales, report.revenue);
   assert.equal(report.cogs, 90);
-  assert.equal(report.grossProfit, 200);
+  assert.equal(report.grossProfit, 210);
   assert.equal(report.expenses, 100);
-  assert.equal(report.netProfit, 100);
+  assert.equal(report.netProfit, 110);
 });
 
 // ---------------------------------------------------------------------------
@@ -269,9 +269,9 @@ test('T3 P&L date range', async () => {
   assert.equal(report.discount, 10);
   assert.equal(report.netSales, 290);
   assert.equal(report.cogs, 80);
-  assert.equal(report.grossProfit, 210);
+  assert.equal(report.grossProfit, 220);
   assert.equal(report.expenses, 50);
-  assert.equal(report.netProfit, 160);
+  assert.equal(report.netProfit, 170);
 });
 
 // ---------------------------------------------------------------------------
