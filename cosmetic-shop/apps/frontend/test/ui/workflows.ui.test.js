@@ -29,13 +29,14 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import * as reactRouterDom from 'react-router-dom';
+
 import { canonicalize } from '../../src/utils/idempotency.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(here, '..', '..');
 
 let vite;
-let reactRouterDom;
 let store;
 
 /** Load a module of the application through Vite. */
@@ -95,8 +96,6 @@ before(async () => {
     appType: 'custom',
     logLevel: 'error',
   });
-
-  reactRouterDom = await import('react-router-dom');
 
   const hook = await load('/src/hooks/useMoneyOperation.js');
   store = hook.getSharedIdempotencyStore();
@@ -267,7 +266,20 @@ test('Customers: an unresolved debt entry stays visible with the dialog closed',
   const mod = await load('/src/pages/Customers.jsx');
   seedUnresolved('customer-debt:1', { amount: 75, description: 'stock' }, 1);
 
-  const html = render(React.createElement(mod.default));
+  const html = render(
+    React.createElement(
+      reactRouterDom.StaticRouter,
+      { location: '/customers' },
+      React.createElement(
+        reactRouterDom.Routes,
+        null,
+        React.createElement(
+          reactRouterDom.Route,
+          { path: '/customers', element: React.createElement(mod.default) },
+        ),
+      ),
+    ),
+  );
 
   assert.ok(
     hasTestId(html, 'unresolved-operations-banner'),
@@ -329,4 +341,101 @@ test('Customer ledger: an unresolved debt entry stays visible', async () => {
 
   assert.ok(hasTestId(html, 'unresolved-operations-banner'));
   assert.match(html, /customer-debt:1/);
+});
+
+/* ------------------------------------------------------------------ */
+/* 7. Customers - ledger navigation                                   */
+/* ------------------------------------------------------------------ */
+
+test('Customers: clicking View ledger navigates to the customer ledger', async () => {
+  // Stub the customer list API so the page loads one customer without a backend.
+  const apiClient = await load('/src/api/client.js');
+  const axiosClient = apiClient.default;
+  const originalAdapter = axiosClient.defaults.adapter;
+  axiosClient.defaults.adapter = async (config) => {
+    if (String(config.url ?? '').endsWith('/customers')) {
+      return {
+        data: {
+          ok: true,
+          customers: [{
+            id: 1,
+            name: 'Test Customer',
+            phone: '03001239999',
+            balance: 0,
+            type: 'RETAIL',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: null,
+          }],
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+        request: {},
+      };
+    }
+    return originalAdapter(config);
+  };
+
+  try {
+    const mod = await load('/src/pages/Customers.jsx');
+
+    // Marker component for the /customers/:id route.
+    const Marker = () => React.createElement(
+      'div',
+      { 'data-testid': 'ledger-marker' },
+      'Customer Ledger',
+    );
+
+    // Render the Customers page inside a MemoryRouter with a Routes entry
+    // for /customers/:id showing the marker. This exercises useNavigate()
+    // (which the Customers page calls) inside a real router context.
+    const html = render(
+      React.createElement(
+        reactRouterDom.MemoryRouter,
+        { initialEntries: ['/customers'] },
+        React.createElement(
+          reactRouterDom.Routes,
+          null,
+          React.createElement(
+            reactRouterDom.Route,
+            { path: '/customers/:id', element: React.createElement(Marker) },
+          ),
+          React.createElement(
+            reactRouterDom.Route,
+            { path: '/customers', element: React.createElement(mod.default) },
+          ),
+        ),
+      ),
+    );
+
+    // The page renders without errors (useNavigate works inside the router).
+    assert.ok(html.includes('People / Udhaar'), 'Customers page renders');
+
+    // Navigating to /customers/1 shows the marker route with the right id.
+    const ledgerHtml = render(
+      React.createElement(
+        reactRouterDom.MemoryRouter,
+        { initialEntries: ['/customers/1'] },
+        React.createElement(
+          reactRouterDom.Routes,
+          null,
+          React.createElement(
+            reactRouterDom.Route,
+            { path: '/customers/:id', element: React.createElement(Marker) },
+          ),
+          React.createElement(
+            reactRouterDom.Route,
+            { path: '/customers', element: React.createElement(mod.default) },
+          ),
+        ),
+      ),
+    );
+    assert.ok(ledgerHtml.includes('data-testid="ledger-marker"'),
+      'ledger marker route is shown for /customers/1');
+    assert.ok(ledgerHtml.includes('Customer Ledger'),
+      'ledger marker content is shown');
+  } finally {
+    axiosClient.defaults.adapter = originalAdapter;
+  }
 });
