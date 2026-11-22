@@ -13,6 +13,53 @@ function buildClient(url) {
   });
 }
 
+/**
+ * Apply the SQLite pragmas the application relies on.
+ *
+ *   * `foreign_keys = ON`  - without it, the foreign-key constraints declared
+ *     in the schema are silently ignored by SQLite. Prisma's own adapter
+ *     already enables this, but the application sets it explicitly so the
+ *     behaviour does not depend on the adapter version.
+ *   * `busy_timeout = 5000` - SQLite returns SQLITE_BUSY immediately by
+ *     default; a short wait lets concurrent writers (e.g. two backups or a
+ *     backup racing with a sale) retry instead of failing.
+ *
+ * `journal_mode` is deliberately left alone: the backup/restore code and the
+ * tests assume the default `DELETE` mode, and switching to WAL would change
+ * how backups are taken and how restore copies behave. The owner decides.
+ *
+ * The pragmas are applied once per client and the resulting promise is stored
+ * so callers (and tests) can await it before querying.
+ */
+let currentPragmaPromise = null;
+
+function applySqlitePragmas(client) {
+  currentPragmaPromise = (async () => {
+    try {
+      await client.$executeRawUnsafe('PRAGMA foreign_keys = ON');
+      await client.$executeRawUnsafe('PRAGMA busy_timeout = 5000');
+    } catch (err) {
+      // Setting a pragma must never abort the request path. The database health
+      // check reports the real state afterwards.
+      if (!isProd) console.warn(`[db] could not apply sqlite pragmas: ${err.message}`);
+    }
+  })();
+  return currentPragmaPromise;
+}
+
+/**
+ * Wait for the SQLite pragmas to be applied on the current client.
+ *
+ * Tests call this before asserting PRAGMA values; production code never needs
+ * to, because the first query forces the connection (and thus the pragma
+ * application) to complete.
+ */
+export async function ensureSqlitePragmas() {
+  if (currentPragmaPromise) {
+    await currentPragmaPromise;
+  }
+}
+
 let currentUrl = null;
 let currentClient = null;
 
@@ -40,6 +87,7 @@ function resolveClient() {
     if (!isProd) {
       globalForPrisma.prisma = currentClient;
     }
+    applySqlitePragmas(currentClient);
   }
   return currentClient;
 }
@@ -49,6 +97,7 @@ function resolveClient() {
 // talking to the right (temp) database once it is configured.
 export const prisma = new Proxy({}, {
   get(_target, prop) {
+    if (prop === 'ensureSqlitePragmas') return ensureSqlitePragmas;
     return resolveClient()[prop];
   },
 });
