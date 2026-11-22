@@ -120,32 +120,79 @@ async function aggregateSales(gte, lte) {
 export const STOCK_LOSS_REASONS = Object.freeze(['DAMAGE', 'LOSS']);
 
 /**
- * Historical COGS: SaleItem.unitCost (the product cost preserved at sale
- * time) multiplied by quantity, for sale items of sales in [gte, lte].
- * Rows with a null unitCost (e.g. manual sale items) contribute nothing to
- * COGS and are reported separately as unknown-cost revenue.
- * Aggregated server-side so the sales history is never loaded into memory.
+ * Historical COGS and known/unknown revenue.
+ *
+ * For each sale in [gte, lte], the sale-level discount is allocated across
+ * its lines in proportion to the line totals (largest-remainder rounding in
+ * integer paisa so the allocated discounts add up exactly to the sale
+ * discount). Then:
+ *   knownRevenue     = sum over known-cost lines of (line total - allocated discount)
+ *   costUnknownRevenue = sum over unknown-cost lines of (line total - allocated discount)
+ *   cogs             = sum over known-cost lines of (unitCost * quantity)
+ *   costUnknownItemCount = number of unknown-cost lines
+ *
+ * Revenue (sum of Sale.total) always includes all items; the discount is
+ * already deducted at the sale level, so knownRevenue + costUnknownRevenue
+ * must equal revenue after allocation.
  */
 async function aggregateCogs(gte, lte) {
-  const rows = await prisma.$queryRawUnsafe(
-    `SELECT
-       COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN "unitCost" * "quantity" ELSE 0 END), 0) AS cogs,
-       COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN "total" ELSE 0 END), 0) AS knownRevenue,
-       COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN "total" ELSE 0 END), 0) AS costUnknownRevenue,
-       COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN 1 ELSE 0 END), 0) AS costUnknownItemCount
-     FROM "SaleItem"
-     WHERE "saleId" IN (
-       SELECT id FROM "Sale" WHERE "createdAt" >= ? AND "createdAt" <= ?
-     )`,
-    gte,
-    lte,
-  );
-  const row = rows[0];
+  const sales = await prisma.sale.findMany({
+    where: { createdAt: { gte, lte } },
+    include: { items: true },
+  });
+
+  let cogsPaisa = 0;
+  let knownRevenuePaisa = 0;
+  let costUnknownRevenuePaisa = 0;
+  let costUnknownItemCount = 0;
+
+  for (const sale of sales) {
+    const items = sale.items || [];
+    if (items.length === 0) continue;
+
+    const discountPaisa = toPaisa(Number(sale.discount ?? 0));
+    const lineTotalsPaisa = items.map((it) => toPaisa(Number(it.total ?? 0)));
+    const totalLinePaisa = lineTotalsPaisa.reduce((a, b) => a + b, 0);
+
+    // Allocate discount proportionally (largest-remainder rounding).
+    const allocatedDiscounts = new Array(items.length).fill(0);
+    if (totalLinePaisa > 0 && discountPaisa > 0) {
+      const exact = lineTotalsPaisa.map((lt) => (lt * discountPaisa) / totalLinePaisa);
+      const floors = exact.map((e) => Math.floor(e));
+      let remainder = discountPaisa - floors.reduce((a, b) => a + b, 0);
+      // Sort indices by fractional part descending for largest-remainder.
+      const order = exact
+        .map((e, i) => ({ i, frac: e - floors[i] }))
+        .sort((a, b) => b.frac - a.frac);
+      for (let k = 0; k < remainder; k++) {
+        floors[order[k % order.length].i] += 1;
+      }
+      for (let i = 0; i < items.length; i++) {
+        allocatedDiscounts[i] = floors[i];
+      }
+    }
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const lineTotalPaisa = lineTotalsPaisa[i];
+      const allocatedPaisa = allocatedDiscounts[i];
+      const netLinePaisa = lineTotalPaisa - allocatedPaisa;
+
+      if (it.unitCost !== null && it.unitCost !== undefined) {
+        cogsPaisa += toPaisa(Number(it.unitCost)) * Number(it.quantity);
+        knownRevenuePaisa += netLinePaisa;
+      } else {
+        costUnknownRevenuePaisa += netLinePaisa;
+        costUnknownItemCount += 1;
+      }
+    }
+  }
+
   return {
-    cogs: toMoney(row?.cogs ?? 0),
-    knownRevenue: toMoney(row?.knownRevenue ?? 0),
-    costUnknownRevenue: toMoney(row?.costUnknownRevenue ?? 0),
-    costUnknownItemCount: Number(row?.costUnknownItemCount ?? 0),
+    cogs: fromPaisa(cogsPaisa),
+    knownRevenue: fromPaisa(knownRevenuePaisa),
+    costUnknownRevenue: fromPaisa(costUnknownRevenuePaisa),
+    costUnknownItemCount,
   };
 }
 
@@ -254,6 +301,7 @@ export async function getDailyReport(dateString, tz) {
     totalReceivables,
     netSales,
     cogs,
+    knownRevenue,
     grossProfit,
     expenses,
     stockLosses,
@@ -308,6 +356,7 @@ export async function getPnlReport(fromDate, toDate, tz) {
     totalReceivables,
     netSales,
     cogs,
+    knownRevenue,
     grossProfit,
     expenses,
     stockLosses,
