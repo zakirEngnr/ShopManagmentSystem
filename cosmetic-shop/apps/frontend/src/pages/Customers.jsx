@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Loader2,
   Plus,
@@ -12,6 +13,7 @@ import {
   Edit,
   User,
   Banknote,
+  BookOpen,
 } from 'lucide-react';
 import {
   createCustomer,
@@ -82,6 +84,8 @@ const getTypeLabel = (type) => {
 };
 
 export default function Customers() {
+  const navigate = useNavigate();
+
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -213,6 +217,12 @@ export default function Customers() {
   const handleRefresh = () => {
     requestSeqRef.current += 1;
     void fetchCustomersPage(searchQuery, true);
+  };
+
+  // Open the customer's ledger page (route: /customers/:id).
+  const openLedger = (customer) => {
+    if (!customer || customer.id === null || customer.id === undefined) return;
+    navigate(`/customers/${customer.id}`);
   };
 
   const summary = useMemo(() => {
@@ -664,7 +674,14 @@ export default function Customers() {
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <p className="text-sm font-bold text-[var(--app-text)]">{customer.name}</p>
+                          <button
+                            type="button"
+                            onClick={() => openLedger(customer)}
+                            title="View ledger"
+                            className="text-sm font-bold text-[var(--app-text)] text-left hover:text-indigo-600 hover:underline transition-colors"
+                          >
+                            {customer.name}
+                          </button>
                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${TYPE_BADGE_STYLE[customer.type ?? 'RETAIL']}`}>
                             {getTypeLabel(customer.type)}
                           </span>
@@ -687,6 +704,9 @@ export default function Customers() {
                   <td className="px-5 py-4 text-sm text-[var(--app-text-soft)]">{formatDate(customer.createdAt)}</td>
                   <td className="px-5 py-4 text-right">
                     <div className="flex items-center justify-end gap-1">
+                      <button onClick={() => openLedger(customer)} title="View Ledger" aria-label={`View ledger for ${customer.name}`} className="p-2 rounded-lg text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 transition-colors">
+                        <BookOpen className="h-4 w-4" />
+                      </button>
                       <button onClick={() => openEdit(customer)} title="Edit" className="p-2 rounded-lg text-[var(--app-muted)] hover:bg-indigo-50 hover:text-indigo-600 transition-colors">
                         <Edit className="h-4 w-4" />
                       </button>
