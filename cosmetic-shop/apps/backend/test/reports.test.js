@@ -560,34 +560,36 @@ test('T12 empty database returns zeros and empty arrays', async () => {
 // ---------------------------------------------------------------------------
 test('T13/T17 UTC date boundaries are inclusive at start and end', async () => {
   const product = await createProduct({ name: 'Boundary', sku: 'RP-BD-1' });
+  // Inclusive boundaries are now in shop time (Asia/Karachi, UTC+5).
+  // Jan 15 PKT day = Jan 14 19:00 UTC .. Jan 15 18:59:59.999 UTC.
   await createSaleDirect({
     invoiceNo: 'INV-BD-1',
-    createdAt: utc(2026, 1, 15, 0, 0, 0),
+    createdAt: utc(2026, 1, 14, 19, 0, 0, 0), // start of Jan 15 PKT day
     subtotal: 10,
     discount: 0,
     items: [{ productId: product.id, quantity: 1, unitPrice: 10, unitCost: 4 }],
   });
   await createSaleDirect({
     invoiceNo: 'INV-BD-2',
-    createdAt: utc(2026, 1, 15, 23, 59, 59, 999),
+    createdAt: utc(2026, 1, 15, 18, 59, 59, 999), // end of Jan 15 PKT day
     subtotal: 20,
     discount: 0,
     items: [{ productId: product.id, quantity: 2, unitPrice: 10, unitCost: 4 }],
   });
   await createSaleDirect({
     invoiceNo: 'INV-BD-3',
-    createdAt: utc(2026, 1, 14, 23, 59, 59, 999),
+    createdAt: utc(2026, 1, 14, 18, 59, 59, 999), // just before Jan 15 PKT day
     subtotal: 999,
     discount: 0,
     items: [{ productId: product.id, quantity: 1, unitPrice: 999, unitCost: 1 }],
   });
   await createExpenseDirect({
-    date: utc(2026, 1, 15, 23, 59, 59, 999),
+    date: utc(2026, 1, 15, 18, 59, 59, 999), // in Jan 15 PKT day
     description: 'Edge expense',
     amount: 7,
   });
   await createExpenseDirect({
-    date: utc(2026, 1, 16, 0, 0, 0),
+    date: utc(2026, 1, 16, 0, 0, 0), // Jan 16 UTC (calendar date Jan 16)
     description: 'Next day expense',
     amount: 999,
   });

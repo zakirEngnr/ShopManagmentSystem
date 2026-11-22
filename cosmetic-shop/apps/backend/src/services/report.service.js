@@ -1,22 +1,25 @@
 import { prisma } from '../db/prisma.js';
 import { httpError } from '../utils/prismaErrors.js';
 import { add, toPaisa, fromPaisa } from '../utils/money.js';
+import { getShopTimezone, startOfDayShop, endOfDayShop, todayShopString, isValidTimezone } from '../utils/shopTime.js';
 
 /** Round monetary values to cents, avoiding float dust. */
 function toMoney(value) {
   return fromPaisa(toPaisa(value || 0));
 }
 
-function startOfDayUtc(date) {
-  const d = new Date(date);
-  d.setUTCHours(0, 0, 0, 0);
-  return d;
+// These now use the shop timezone. The function signatures are unchanged
+// (they take a date string), but the boundaries are computed in shop time.
+async function getShopTz() {
+  return getShopTimezone(prisma);
 }
 
-function endOfDayUtc(date) {
-  const d = new Date(date);
-  d.setUTCHours(23, 59, 59, 999);
-  return d;
+function startOfDayShopStr(dateStr, tz) {
+  return startOfDayShop(dateStr, tz);
+}
+
+function endOfDayShopStr(dateStr, tz) {
+  return endOfDayShop(dateStr, tz);
 }
 
 /**
@@ -113,15 +116,22 @@ async function aggregateSales(gte, lte) {
   };
 }
 
+// Loss-type stock adjustment reasons: write-offs that reduce net profit.
+export const STOCK_LOSS_REASONS = Object.freeze(['DAMAGE', 'LOSS']);
+
 /**
  * Historical COGS: SaleItem.unitCost (the product cost preserved at sale
  * time) multiplied by quantity, for sale items of sales in [gte, lte].
- * Rows with a null unitCost (e.g. manual sale items) contribute nothing.
+ * Rows with a null unitCost (e.g. manual sale items) contribute nothing to
+ * COGS and are reported separately as unknown-cost revenue.
  * Aggregated server-side so the sales history is never loaded into memory.
  */
 async function aggregateCogs(gte, lte) {
   const rows = await prisma.$queryRawUnsafe(
-    `SELECT COALESCE(SUM("unitCost" * "quantity"), 0) AS cogs
+    `SELECT
+       COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN "unitCost" * "quantity" ELSE 0 END), 0) AS cogs,
+       COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN "total" ELSE 0 END), 0) AS costUnknownRevenue,
+       COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN 1 ELSE 0 END), 0) AS costUnknownItemCount
      FROM "SaleItem"
      WHERE "saleId" IN (
        SELECT id FROM "Sale" WHERE "createdAt" >= ? AND "createdAt" <= ?
@@ -129,10 +139,54 @@ async function aggregateCogs(gte, lte) {
     gte,
     lte,
   );
-  return toMoney(rows[0]?.cogs ?? 0);
+  const row = rows[0];
+  return {
+    cogs: toMoney(row?.cogs ?? 0),
+    costUnknownRevenue: toMoney(row?.costUnknownRevenue ?? 0),
+    costUnknownItemCount: Number(row?.costUnknownItemCount ?? 0),
+  };
 }
 
-async function aggregateExpenses(gte, lte) {
+/**
+ * Stock losses: sum of abs(quantity) * unitCost for NEGATIVE stock
+ * adjustments with a loss-type reason in [gte, lte]. Adjustments with a
+ * null unitCost are counted but not valued (stockLossUnknownCount).
+ */
+async function aggregateStockLosses(gte, lte) {
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT
+       COALESCE(SUM(CASE WHEN "unitCost" IS NOT NULL THEN ABS("delta") * "unitCost" ELSE 0 END), 0) AS stockLosses,
+       COALESCE(SUM(CASE WHEN "unitCost" IS NULL THEN 1 ELSE 0 END), 0) AS stockLossUnknownCount
+     FROM "StockAdjust"
+     WHERE "delta" < 0
+       AND "reason" IN (${STOCK_LOSS_REASONS.map((r) => `'${r}'`).join(',')})
+       AND "createdAt" >= ? AND "createdAt" <= ?`,
+    gte,
+    lte,
+  );
+  const row = rows[0];
+  return {
+    stockLosses: toMoney(row?.stockLosses ?? 0),
+    stockLossUnknownCount: Number(row?.stockLossUnknownCount ?? 0),
+  };
+}
+
+/**
+ * Total receivables: sum of positive customer balances from the Customer table.
+ */
+async function aggregateTotalReceivables() {
+  const agg = await prisma.customer.aggregate({
+    where: { balance: { gt: 0 } },
+    _sum: { balance: true },
+  });
+  return toMoney(agg._sum.balance ?? 0);
+}
+
+async function aggregateExpenses(fromDate, toDate) {
+  // Expenses are calendar dates: filter by the date string directly, without
+  // shifting by timezone.
+  const gte = new Date(`${fromDate}T00:00:00.000Z`);
+  const lte = new Date(`${toDate}T23:59:59.999Z`);
   const agg = await prisma.expense.aggregate({
     where: { date: { gte, lte }, deletedAt: null },
     _sum: { amount: true },
@@ -144,7 +198,9 @@ async function aggregateExpenses(gte, lte) {
  * Aggregate expenses within inclusive UTC boundaries [gte, lte], grouped by
  * expenseName (expense head / payee). Returns cumulative totals per expense head.
  */
-export async function aggregateExpensesByName(gte, lte) {
+export async function aggregateExpensesByName(fromDate, toDate) {
+  const gte = new Date(`${fromDate}T00:00:00.000Z`);
+  const lte = new Date(`${toDate}T23:59:59.999Z`);
   const agg = await prisma.expense.groupBy({
     by: ['expenseName'],
     where: { date: { gte, lte }, deletedAt: null },
@@ -164,17 +220,26 @@ export async function aggregateExpensesByName(gte, lte) {
 /**
  * A. Daily report for one UTC date (defaults to today's UTC date).
  */
-export async function getDailyReport(dateString) {
-  const date = parseDateArgument(dateString, 'date') ?? utcDateString();
-  const gte = startOfDayUtc(date);
-  const lte = endOfDayUtc(date);
+export async function getDailyReport(dateString, tz) {
+  const timezone = tz || await getShopTimezone(prisma);
+  const date = parseDateArgument(dateString, 'date') ?? todayShopString(timezone);
+  const gte = startOfDayShop(date, timezone);
+  const lte = endOfDayShop(date, timezone);
 
   const { salesCount, revenue, discount, collected, outstanding } = await aggregateSales(gte, lte);
   const netSales = revenue;
-  const cogs = await aggregateCogs(gte, lte);
-  const expenses = await aggregateExpenses(gte, lte);
+  const cogsResult = await aggregateCogs(gte, lte);
+  const cogs = cogsResult.cogs;
+  const costUnknownRevenue = cogsResult.costUnknownRevenue;
+  const costUnknownItemCount = cogsResult.costUnknownItemCount;
+  const expenses = await aggregateExpenses(date, date);
+  const stockLossResult = await aggregateStockLosses(gte, lte);
+  const stockLosses = stockLossResult.stockLosses;
+  const stockLossUnknownCount = stockLossResult.stockLossUnknownCount;
   const grossProfit = toMoney(netSales - cogs);
-  const netProfit = toMoney(grossProfit - expenses);
+  const profitIsComplete = costUnknownItemCount === 0 && stockLossUnknownCount === 0;
+  const netProfit = toMoney(grossProfit - expenses - stockLosses);
+  const totalReceivables = await aggregateTotalReceivables();
 
   return {
     date,
@@ -183,10 +248,16 @@ export async function getDailyReport(dateString) {
     discount,
     collected,
     outstanding,
+    totalReceivables,
     netSales,
     cogs,
     grossProfit,
     expenses,
+    stockLosses,
+    costUnknownRevenue,
+    costUnknownItemCount,
+    stockLossUnknownCount,
+    profitIsComplete,
     netProfit,
   };
 }
@@ -194,7 +265,8 @@ export async function getDailyReport(dateString) {
 /**
  * B. P&L report across inclusive UTC date boundaries [from, to].
  */
-export async function getPnlReport(fromDate, toDate) {
+export async function getPnlReport(fromDate, toDate, tz) {
+  const timezone = tz || await getShopTimezone(prisma);
   const from = parseDateArgument(fromDate, 'from');
   const to = parseDateArgument(toDate, 'to');
   if (from === undefined || to === undefined) {
@@ -204,15 +276,23 @@ export async function getPnlReport(fromDate, toDate) {
     throw httpError(400, 'from must be before or equal to to');
   }
 
-  const gte = startOfDayUtc(from);
-  const lte = endOfDayUtc(to);
+  const gte = startOfDayShop(from, timezone);
+  const lte = endOfDayShop(to, timezone);
 
   const { revenue, discount, collected, outstanding } = await aggregateSales(gte, lte);
   const netSales = revenue;
-  const cogs = await aggregateCogs(gte, lte);
-  const expenses = await aggregateExpenses(gte, lte);
+  const cogsResult = await aggregateCogs(gte, lte);
+  const cogs = cogsResult.cogs;
+  const costUnknownRevenue = cogsResult.costUnknownRevenue;
+  const costUnknownItemCount = cogsResult.costUnknownItemCount;
+  const expenses = await aggregateExpenses(from, to);
+  const stockLossResult = await aggregateStockLosses(gte, lte);
+  const stockLosses = stockLossResult.stockLosses;
+  const stockLossUnknownCount = stockLossResult.stockLossUnknownCount;
   const grossProfit = toMoney(netSales - cogs);
-  const netProfit = toMoney(grossProfit - expenses);
+  const profitIsComplete = costUnknownItemCount === 0 && stockLossUnknownCount === 0;
+  const netProfit = toMoney(grossProfit - expenses - stockLosses);
+  const totalReceivables = await aggregateTotalReceivables();
 
   return {
     from,
@@ -221,10 +301,16 @@ export async function getPnlReport(fromDate, toDate) {
     discount,
     collected,
     outstanding,
+    totalReceivables,
     netSales,
     cogs,
     grossProfit,
     expenses,
+    stockLosses,
+    costUnknownRevenue,
+    costUnknownItemCount,
+    stockLossUnknownCount,
+    profitIsComplete,
     netProfit,
   };
 }
@@ -233,7 +319,8 @@ export async function getPnlReport(fromDate, toDate) {
  * C. Top products by quantity sold within the sale date range.
  * Manual sale items (productId null) are excluded from rankings.
  */
-export async function getTopProducts(fromDate, toDate, limit = 5) {
+export async function getTopProducts(fromDate, toDate, limit = 5, tz) {
+  const timezone = tz || await getShopTimezone(prisma);
   const from = parseDateArgument(fromDate, 'from');
   const to = parseDateArgument(toDate, 'to');
   if (from === undefined || to === undefined) {
@@ -244,8 +331,8 @@ export async function getTopProducts(fromDate, toDate, limit = 5) {
     throw httpError(400, 'Invalid limit');
   }
 
-  const gte = startOfDayUtc(from);
-  const lte = endOfDayUtc(to);
+  const gte = startOfDayShop(from, timezone);
+  const lte = endOfDayShop(to, timezone);
 
   const groups = await prisma.saleItem.groupBy({
     by: ['productId'],
@@ -297,14 +384,15 @@ export async function getLowStockProducts() {
  * E. Products expiring within the next `days` days (UTC window),
  * excluding already expired products and products beyond the window.
  */
-export async function getExpiringSoonProducts(days = 30) {
+export async function getExpiringSoonProducts(days = 30, tz) {
+  const timezone = tz || await getShopTimezone(prisma);
   const parsedDays = Number(days ?? 30);
   if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
     throw httpError(400, 'Invalid days');
   }
 
-  const today = startOfDayUtc(new Date());
-  const windowEnd = endOfDayUtc(new Date(today));
+  const today = startOfDayShop(todayShopString(timezone), timezone);
+  const windowEnd = endOfDayShop(todayShopString(timezone), timezone);
   windowEnd.setUTCDate(today.getUTCDate() + parsedDays);
 
   const products = await prisma.product.findMany({

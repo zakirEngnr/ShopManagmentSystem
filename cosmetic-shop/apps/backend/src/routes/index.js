@@ -11,6 +11,7 @@ import customerRoutes from './customer.routes.js';
 import supplierRoutes from './supplier.routes.js';
 import purchaseRoutes from './purchase.routes.js';
 import backupRoutes from './backup.routes.js';
+import settingRoutes from './setting.routes.js';
 import { getDatabaseHealthSummary } from '../services/databaseHealth.service.js';
 
 const router = Router();
@@ -41,5 +42,6 @@ router.use('/customers', customerRoutes);
 router.use('/suppliers', supplierRoutes);
 router.use('/purchases', purchaseRoutes);
 router.use('/backups', backupRoutes);
+router.use('/settings', settingRoutes);
 
 export default router;
