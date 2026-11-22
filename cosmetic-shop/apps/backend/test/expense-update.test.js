@@ -161,13 +161,13 @@ test('a forced update failure leaves no phantom history row', async () => {
   `);
   try {
     const failure = await expenseService
-      .updateExpense(expense.id, { expenseName: 'Should Not Persist' })
+      .updateExpense(expense.id, { amount: 999 })
       .then(() => null, (err) => err);
     assert.ok(failure, 'the forced update trigger must make the update fail');
     assert.equal((await historyRows(expense.id)).length, 0,
       'a failed update must not leave a phantom history row');
     const after = await prisma.expense.findUnique({ where: { id: expense.id } });
-    assert.equal(after.expenseName, 'Phantom Head');
+    assert.equal(after.amount, 50);
   } finally {
     await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS "force_expense_update_failure"');
   }
