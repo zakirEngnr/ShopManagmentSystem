@@ -25,6 +25,14 @@ The suites were intentionally **not** run in the repository working tree. They
 ran in a throw-away copy so that the development database and its protected
 neighbours could never be touched:
 
+**Important:** the sandbox copy must be located **outside** the OS temp
+directory (e.g. `/home/.../sandbox` or `/opt/...`), never under `/tmp`. The
+`db-reconcile` test `the CLI refuses --apply on a path outside the disposable
+roots` treats the entire OS temp directory as a disposable root, so a sandbox
+placed under `/tmp` causes that test to fail (the test path is considered
+disposable). Expected backend result when run at a non-`/tmp` location: all
+tests pass except the 5 known class-A failures.
+
 ```
 /tmp/opencode/sandbox/        # copy of cosmetic-shop/ including uncommitted work
 ```
