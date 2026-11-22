@@ -28,9 +28,12 @@ test('a relative DATABASE_URL always resolves against the backend root', () => {
     path.join(BACKEND_ROOT, 'shop.db'),
     'a relative URL without a directory must resolve the same way',
   );
-  assert.ok(
-    !resolved.startsWith(`${os.tmpdir()}${path.sep}`) || resolved === path.join(os.tmpdir(), 'shop.db'),
-    'the resolved path may not depend on the working directory',
+  // The default resolution must not depend on the working directory: it always
+  // resolves against BACKEND_ROOT, never against process.cwd().
+  assert.equal(
+    resolveDatabaseFilePath('file:./shop.db'),
+    path.join(BACKEND_ROOT, 'shop.db'),
+    'the default resolution must not depend on the working directory',
   );
 
   // An explicit base directory is honoured - that is the parameter the tests

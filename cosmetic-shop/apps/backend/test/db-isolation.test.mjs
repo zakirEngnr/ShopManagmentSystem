@@ -133,15 +133,36 @@ describe('guard: the development database and its neighbours', () => {
 
   test('rejects a symlink inside the test directory that points at shop.db', () => {
     const link = path.join(TEST_DB_ROOT, 'link-to-shop.db');
+    // Remove any leftover link from a previous run so the test cannot pass
+    // vacuously on a stale link.
+    try { fs.unlinkSync(link); } catch {}
+    // In environments where the real shop.db is absent (e.g. a fresh sandbox
+    // that excludes protected files), create a placeholder so the symlink can
+    // be resolved. The guard keys on the file NAME, not its contents.
+    let createdPlaceholder = false;
+    if (!fs.existsSync(SHOP_DB)) {
+      // Create a placeholder so the symlink can be resolved. The guard keys
+      // on the file NAME, not its contents. This makes the test self-contained
+      // in environments where the real shop.db is absent (e.g. a sandbox).
+      fs.writeFileSync(SHOP_DB, '');
+      createdPlaceholder = true;
+    }
     try {
       fs.symlinkSync(SHOP_DB, link);
-    } catch {
-      return; // symlinks are not available on this platform
+    } catch (err) {
+      // Only EPERM (symlinks genuinely unsupported) is acceptable.
+      if (err.code === 'EPERM' || err.code === 'ENOTSUP') {
+        return;
+      }
+      throw err;
     }
     try {
       assert.throws(() => assertIsolatedDatabaseUrl(`file:${link}`), /protected file/);
     } finally {
-      fs.rmSync(link, { force: true });
+      try { fs.unlinkSync(link); } catch {}
+      if (createdPlaceholder) {
+        try { fs.unlinkSync(SHOP_DB); } catch {}
+      }
     }
   });
 

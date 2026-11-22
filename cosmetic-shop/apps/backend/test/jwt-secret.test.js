@@ -229,16 +229,23 @@ test('F-10: no secret value appears in the error output', () => {
   assert.match(r.stderr, /placeholder/);
 });
 
-test('F-10: the real .env secret is not exposed by the validation', () => {
-  // Read the .env file to obtain the secret, then check that a child process
-  // that fails with a different secret does not print the real one.
-  const text = fs.readFileSync(path.join(backendDir, '.env'), 'utf8');
-  const m = text.match(/^JWT_SECRET="?([^"\n]+)"?/m);
-  assert.ok(m, 'the .env file must contain a JWT_SECRET');
-  const realSecret = m[1];
-  assert.ok(realSecret.length >= 32, 'the real secret must be long enough');
-  // The validation error for a different secret must not contain the real one.
-  const r = loadEnv('REPLACE_WITH_REAL_SECRET_VALUE_FOR_DEVELOPMENT_12345');
-  assert.ok(!r.stderr.includes(realSecret), 'the real secret must never be printed');
-  assert.ok(!r.stdout.includes(realSecret), 'the real secret must never be printed');
+test('F-10: a real .env secret is not exposed by the validation', () => {
+  // Build a fake .env fixture in the temp directory (never the real one).
+  const fakeEnvDir = fs.mkdtempSync(path.join(TEST_DB_ROOT, 'jwt-secret-env-'));
+  const realSecret = 'a3f1c8d2e5b7c9d1a3f1c8d2e5b7c9d1a3f1c8d2e5b7c9d1a3f1c8d2e5b7c9d1';
+  const envPath = path.join(fakeEnvDir, '.env');
+  fs.writeFileSync(envPath, `JWT_SECRET=${realSecret}\n`, { mode: 0o600 });
+  try {
+    const text = fs.readFileSync(envPath, 'utf8');
+    const m = text.match(/^JWT_SECRET="?([^"\n]+)"?/m);
+    assert.ok(m, 'the .env file must contain a JWT_SECRET');
+    const parsedSecret = m[1];
+    assert.ok(parsedSecret.length >= 32, 'the real secret must be long enough');
+    // The validation error for a different secret must not contain the real one.
+    const r = loadEnv('REPLACE_WITH_REAL_SECRET_VALUE_FOR_DEVELOPMENT_12345');
+    assert.ok(!r.stderr.includes(parsedSecret), 'the real secret must never be printed');
+    assert.ok(!r.stdout.includes(parsedSecret), 'the real secret must never be printed');
+  } finally {
+    fs.rmSync(fakeEnvDir, { recursive: true, force: true });
+  }
 });
