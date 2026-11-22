@@ -9,6 +9,7 @@
 //
 // The real frontend API helpers and the real money-operation controller are
 // used, with a real HTTP round trip.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,22 +97,55 @@ async function waitForBackend(url, attempts = 80) {
  *
  * @returns {Promise<object>} The handle the tests use.
  */
+function isUnderPath(child, root) {
+  const relative = path.relative(root, child);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
 export async function startDisposableBackend() {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cosmetic-shop-idem-integration-'));
+  const tmpDir = fs.realpathSync(os.tmpdir());
+  const workDir = fs.realpathSync(fs.mkdtempSync(path.join(tmpDir, 'cosmetic-shop-idem-integration-')));
+  if (!isUnderPath(workDir, tmpDir)) {
+    throw new Error(`workDir must be under the OS temp directory: ${workDir}`);
+  }
+
   const dbPath = path.join(workDir, 'audit.db');
+  const backupDir = path.join(workDir, 'backups');
+  const uploadDir = path.join(workDir, 'uploads');
+  const backupCopyDir = path.join(workDir, 'backup-copy');
+  const dotenvConfigPath = path.join(workDir, 'no-such.env');
+  // Every path the backend may write to must live inside the disposable workDir.
+  const configuredPaths = [dbPath, backupDir, uploadDir, backupCopyDir, dotenvConfigPath];
+  for (const configured of configuredPaths) {
+    if (!isUnderPath(configured, workDir)) {
+      throw new Error(`configured path escapes the disposable workDir: ${configured}`);
+    }
+  }
+  // Create the writable directories before the backend is spawned.
+  fs.mkdirSync(backupDir, { recursive: true });
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.mkdirSync(backupCopyDir, { recursive: true });
 
   const db = buildDisposableDatabase(dbPath);
   seedReferenceData(db);
   db.close();
 
+  // A cryptographically random secret is generated per run and never printed.
+  const jwtSecret = crypto.randomBytes(32).toString('hex');
+
   const port = await freePort();
   const backend = spawn('node', [path.join(backendDir, 'src', 'index.js')], {
-    cwd: backendDir,
+    cwd: workDir,
     env: {
       ...process.env,
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
       DATABASE_URL: `file:${dbPath}`,
-      BACKUP_DIR: path.join(workDir, 'backups'),
-      UPLOAD_DIR: path.join(workDir, 'uploads'),
+      BACKUP_DIR: backupDir,
+      BACKUP_COPY_DIR: backupCopyDir,
+      UPLOAD_DIR: uploadDir,
+      DOTENV_CONFIG_PATH: dotenvConfigPath,
+      JWT_SECRET: jwtSecret,
       PORT: String(port),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
