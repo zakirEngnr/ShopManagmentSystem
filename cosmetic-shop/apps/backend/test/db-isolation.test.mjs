@@ -256,6 +256,8 @@ describe('the test suite itself', () => {
       'env-validation.test.js':
         'spawns a child process with an isolated DATABASE_URL; it only checks that env.js rejects a placeholder secret',
       'gitignore.test.js': 'runs `git check-ignore`; it never opens a database',
+      'node-version.test.js':
+        'imports the pure Node version comparison helper only; no Prisma client is created',
       'validate.regression.test.js':
         'imports validation schemas only; no Prisma client is created',
       'product-type-validation.test.js':

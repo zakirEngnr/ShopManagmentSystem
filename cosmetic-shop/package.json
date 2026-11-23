@@ -13,6 +13,6 @@
     "db:studio": "pnpm --filter backend prisma:studio"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   }
 }

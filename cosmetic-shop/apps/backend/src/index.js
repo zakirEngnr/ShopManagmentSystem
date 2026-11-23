@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp, inspectFrontendBuild } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
+import { isNodeVersionSupported, nodeVersionErrorMessage } from './utils/nodeVersion.js';
 import { assertLocalDatabase, startBackupScheduler } from './services/backup.service.js';
 import {
   checkDatabaseHealth,
@@ -148,6 +149,13 @@ export function startServer({ port = env.PORT, host = env.HOST, onError = null }
 // Only start listening when this file is run directly as the entrypoint.
 // Tests import startServer and manage the server themselves.
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Refuse to run on a Node version the application does not support. This is
+  // the first check, before the database is opened or any service starts.
+  if (!isNodeVersionSupported(process.version)) {
+    console.error(nodeVersionErrorMessage(process.version));
+    process.exit(1);
+  }
+
   // The database has to be usable before the shop is served. A database that
   // is missing, or that misses tables or columns, is refused; a migration
   // history that is out of sync is reported loudly but does not stop the
