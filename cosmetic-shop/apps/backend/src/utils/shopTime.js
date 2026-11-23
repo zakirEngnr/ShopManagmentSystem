@@ -110,6 +110,27 @@ export function endOfMonthShop(year, month, tz = DEFAULT_TIMEZONE) {
  * Returns (UTC - local) in ms, i.e. the amount to subtract from a local
  * wall-clock time to get UTC.
  */
+/**
+ * Normalise the hour reported by Intl to the 0-23 range.
+ *
+ * Some ICU versions (notably on Node 20) report local midnight as "24"
+ * instead of "00" even when `hour12: false` is requested. Parsing
+ * "YYYY-MM-DDT24:00:00Z" with `Date` treats it as the END of the day, which
+ * shifts the computed timezone offset by 24 hours and moves a day boundary
+ * one calendar day into the past. Requesting `hourCycle: 'h23'` should
+ * prevent that, but the normalisation keeps the boundary correct even when
+ * the ICU data still reports 24.
+ *
+ * @param {string|number} hour - The hour part, e.g. "24" or "00".
+ * @returns {string} The hour padded to two digits in the 0-23 range.
+ */
+export function normalizeHour24(hour) {
+  const numeric = Number(hour);
+  if (!Number.isFinite(numeric)) return String(hour).padStart(2, '0');
+  const normalized = numeric === 24 ? 0 : numeric;
+  return String(normalized).padStart(2, '0');
+}
+
 function getTimezoneOffsetMs(utcDate, tz) {
   // Truncate to seconds to avoid millisecond loss in Intl formatting.
   const truncated = new Date(Math.floor(utcDate.getTime() / 1000) * 1000);
@@ -121,11 +142,13 @@ function getTimezoneOffsetMs(utcDate, tz) {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    // h23 guarantees midnight is "00", never "24"; normalizeHour24 guards
+    // against ICU data that ignores it.
+    hourCycle: 'h23',
   });
   const parts = formatter.formatToParts(truncated);
   const get = (type) => parts.find((p) => p.type === type)?.value;
-  const localStr = `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}`;
+  const localStr = `${get('year')}-${get('month')}-${get('day')}T${normalizeHour24(get('hour'))}:${get('minute')}:${get('second')}`;
   const localAsUtc = new Date(localStr + 'Z');
   // The offset is a whole number of minutes; milliseconds are always 0.
   return truncated.getTime() - localAsUtc.getTime();

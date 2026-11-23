@@ -164,6 +164,17 @@ test('shopTime: zonedDateString returns correct date in two zones', async () => 
   assert.equal(zonedDateString(instant, 'America/New_York'), '2026-11-21');
 });
 
+test('shopTime: normalizeHour24 turns a reported hour 24 into 00', async () => {
+  const { normalizeHour24 } = await import(backendUrl + 'src/utils/shopTime.js');
+  // Not every ICU build reports midnight as 24, so the normalisation is
+  // tested directly instead of relying on the local Node data.
+  assert.equal(normalizeHour24('24'), '00');
+  assert.equal(normalizeHour24(24), '00');
+  assert.equal(normalizeHour24('00'), '00');
+  assert.equal(normalizeHour24('23'), '23');
+  assert.equal(normalizeHour24('9'), '09');
+});
+
 test('shopTime: startOfDayShop and endOfDayShop return correct bounds', async () => {
   const { startOfDayShop, endOfDayShop } = await import(backendUrl + 'src/utils/shopTime.js');
   const start = startOfDayShop('2026-01-15', 'Asia/Karachi');
