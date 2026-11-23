@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Clock,
   CheckCircle2,
   Copy,
   DatabaseBackup,
@@ -24,6 +25,16 @@ const THEME_OPTIONS = [
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
   { value: 'system', label: 'System' },
+];
+
+const COMMON_TIMEZONES = [
+  'Asia/Karachi',
+  'Asia/Dubai',
+  'Asia/Kolkata',
+  'Asia/Dhaka',
+  'Europe/London',
+  'America/New_York',
+  'UTC',
 ];
 
 function formatRelativeTime(iso) {
@@ -174,10 +185,17 @@ export default function Settings() {
 
   const [backupDownloadingId, setBackupDownloadingId] = useState(null);
 
+  const [shopTimezone, setShopTimezone] = useState('Asia/Karachi');
+  const [timezoneLoading, setTimezoneLoading] = useState(true);
+  const [timezoneSaving, setTimezoneSaving] = useState(false);
+  const [timezoneSuccess, setTimezoneSuccess] = useState('');
+  const [timezoneError, setTimezoneError] = useState('');
+
   const themeSavedTimerRef = useRef(null);
   const profileTimerRef = useRef(null);
   const emailChangeTimerRef = useRef(null);
   const passwordChangeTimerRef = useRef(null);
+  const timezoneTimerRef = useRef(null);
 
   useEffect(() => {
     setEmailChange({ ...EMPTY_EMAIL_CHANGE });
@@ -190,6 +208,7 @@ export default function Settings() {
       if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
       if (emailChangeTimerRef.current) clearTimeout(emailChangeTimerRef.current);
       if (passwordChangeTimerRef.current) clearTimeout(passwordChangeTimerRef.current);
+      if (timezoneTimerRef.current) clearTimeout(timezoneTimerRef.current);
     };
   }, []);
 
@@ -472,6 +491,49 @@ export default function Settings() {
     }
   };
 
+  const loadTimezone = async () => {
+    setTimezoneLoading(true);
+    setTimezoneError('');
+    try {
+      const response = await client.get('/settings/timezone');
+      const tz = response?.data?.timezone;
+      if (typeof tz === 'string' && tz) setShopTimezone(tz);
+    } catch (error) {
+      setTimezoneError(error?.response?.data?.error?.message || error?.message || 'Could not load shop timezone.');
+    } finally {
+      setTimezoneLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadTimezone();
+  }, []);
+
+  const handleTimezoneChange = async (event) => {
+    const next = String(event?.target?.value ?? '').trim();
+    if (!next || timezoneSaving) return;
+
+    const previous = shopTimezone;
+    setShopTimezone(next);
+    setTimezoneSaving(true);
+    setTimezoneSuccess('');
+    setTimezoneError('');
+
+    try {
+      const response = await client.put('/settings/timezone', { value: next });
+      const stored = response?.data?.timezone ?? response?.data?.value ?? next;
+      if (typeof stored === 'string' && stored) setShopTimezone(stored);
+      setTimezoneSuccess('Shop timezone saved.');
+      if (timezoneTimerRef.current) clearTimeout(timezoneTimerRef.current);
+      timezoneTimerRef.current = setTimeout(() => setTimezoneSuccess(''), 3000);
+    } catch (error) {
+      setShopTimezone(previous);
+      setTimezoneError(error?.response?.data?.error?.message || error?.message || 'Could not save shop timezone.');
+    } finally {
+      setTimezoneSaving(false);
+    }
+  };
+
   const lastBackupValue = latestBackup ? formatRelativeTime(latestBackup.createdAt) : 'Never';
   const backupSizeValue = latestBackup ? formatBytes(latestBackup.size) : '—';
 
@@ -597,6 +659,27 @@ export default function Settings() {
 
       <SettingCard icon={SlidersHorizontal} title="Preferences" subtitle="Appearance and locale.">
         <div className="space-y-4">
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-[var(--app-muted)]">Shop timezone</p>
+            <select
+              value={shopTimezone}
+              onChange={handleTimezoneChange}
+              disabled={timezoneLoading || timezoneSaving}
+              className="w-full px-3 py-2 bg-[var(--app-panel)] border border-[var(--app-border)] rounded-xl text-sm text-[var(--app-text)] outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {[...COMMON_TIMEZONES, ...(COMMON_TIMEZONES.includes(shopTimezone) ? [] : [shopTimezone])].map((zone) => (
+                <option key={zone} value={zone}>{zone}</option>
+              ))}
+            </select>
+            <p className="mt-2 text-xs text-[var(--app-muted)]">Reports and daily totals use this timezone.</p>
+            {timezoneError && (
+              <p className="mt-2 text-sm text-red-600">{timezoneError}</p>
+            )}
+            {timezoneSuccess && (
+              <p className="mt-2 text-sm text-emerald-600">{timezoneSuccess}</p>
+            )}
+          </div>
+
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-[var(--app-muted)]">Theme</p>
             <div
