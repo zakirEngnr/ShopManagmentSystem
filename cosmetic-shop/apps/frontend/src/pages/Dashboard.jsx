@@ -330,6 +330,15 @@ export default function Dashboard() {
             </div>
           )}
 
+          {report?.profitIsComplete === false && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-700 shadow-sm">
+              Profit excludes {formatCurrency(report?.costUnknownRevenue)} of sales with unknown cost.
+              {Number(report?.stockLossUnknownCount) > 0
+                ? ` ${Number(report?.stockLossUnknownCount)} stock loss entries have no cost and are not included.`
+                : ''}
+            </div>
+          )}
+
           <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
             {statCards.map(({ label, value, format, color, bg, gradient, border, Icon }, i) => (
               <div

@@ -77,7 +77,7 @@ const PRESETS = [
 ];
 
 const getInitialPnl = () => ({
-  revenue: null, discount: null, collected: null, outstanding: null, netSales: null, cogs: null, grossProfit: null, expenses: null, netProfit: null,
+  revenue: null, discount: null, collected: null, outstanding: null, totalReceivables: null, netSales: null, cogs: null, knownRevenue: null, grossProfit: null, expenses: null, stockLosses: null, costUnknownRevenue: null, costUnknownItemCount: null, stockLossUnknownCount: null, profitIsComplete: null, netProfit: null,
 });
 
 export default function Reports() {
@@ -210,6 +210,15 @@ export default function Reports() {
         )}
       </div>
 
+      {pnl?.profitIsComplete === false && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm font-medium text-amber-700 shadow-sm">
+          Profit excludes {formatCurrency(pnl?.costUnknownRevenue)} of sales with unknown cost.
+          {Number(pnl?.stockLossUnknownCount) > 0
+            ? ` ${Number(pnl?.stockLossUnknownCount)} stock loss entries have no cost and are not included.`
+            : ''}
+        </div>
+      )}
+
       <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
         {statCards.map(({ label, value, format, color, bg, gradient, border, Icon }, i) => (
           <div
@@ -266,6 +275,22 @@ export default function Reports() {
             <div className="flex justify-between items-center text-sm pt-2">
               <span className="text-[var(--app-text-soft)] font-medium">Operating Expenses</span>
               <span className="font-bold text-amber-600 font-mono">- {formatCurrency(pnl.expenses)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Stock losses</span>
+              <span className="font-bold text-amber-600 font-mono">- {formatCurrency(pnl.stockLosses)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Customer payments received in this period (includes payments on manual debt)</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.collected)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Credit given in this period still unpaid</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.outstanding)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Total owed by customers</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.totalReceivables)}</span>
             </div>
             <div className={`flex justify-between items-center p-4 rounded-2xl border ${
               isLoss 
