@@ -4,8 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = '/home/zakir-ahmad/Desktop/ShopManagmentSystem/cosmetic-shop';
+// apps/backend/test -> apps/backend -> apps -> the monorepo root.
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 // Historical tracked backup filenames removed from tracking in this task, plus
 // a representative file inside the backups directory (covered by Task 3's
