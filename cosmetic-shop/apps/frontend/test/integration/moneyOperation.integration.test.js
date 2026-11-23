@@ -19,6 +19,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
+// Install an in-memory sessionStorage before the code under test is imported.
+import '../support/memoryStorage.js';
 import { startDisposableBackend, installLosingAdapter } from '../support/disposableBackend.js';
 import { createHarness } from '../support/reactHarness.js';
 

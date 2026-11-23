@@ -24,6 +24,8 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+// Install an in-memory sessionStorage before the code under test is imported.
+import './support/memoryStorage.js';
 import { createHarness } from './support/reactHarness.js';
 import {
   useMoneyOperation,
