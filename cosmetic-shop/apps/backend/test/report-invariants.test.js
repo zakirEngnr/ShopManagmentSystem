@@ -76,6 +76,14 @@ before(async () => {
       items: { create: [{ productId: product.id, quantity: 1, unitPrice: 60, unitCost: 25, total: 60 }] },
     },
   });
+  // Day 6 (Jan 20): discounted sale (subtotal 100, discount 10, cost 40)
+  await prisma.sale.create({
+    data: {
+      invoiceNo: 'INV-D6', subtotal: 100, discount: 10, total: 90, paymentMethod: 'CASH',
+      createdAt: new Date('2026-01-20T10:00:00Z'),
+      items: { create: [{ productId: product.id, quantity: 1, unitPrice: 100, unitCost: 40, total: 100 }] },
+    },
+  });
 
   // Two expenses
   await prisma.expense.create({ data: { date: new Date('2026-01-15T00:00:00Z'), category: 'RENT', description: 'Rent', amount: 50 } });
@@ -95,14 +103,14 @@ after(async () => {
 });
 
 test('Invariants: netProfit = grossProfit - expenses - stockLosses for the month', async () => {
-  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-19', 'UTC');
+  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-20', 'UTC');
   const expected = monthly.grossProfit - monthly.expenses - monthly.stockLosses;
   assert.equal(monthly.netProfit, Math.round(expected * 100) / 100, 'netProfit must equal grossProfit - expenses - stockLosses');
 });
 
 test('Invariants: daily totals equal the monthly report', async () => {
-  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-19', 'UTC');
-  const days = ['2026-01-15', '2026-01-16', '2026-01-17', '2026-01-18', '2026-01-19'];
+  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-20', 'UTC');
+  const days = ['2026-01-15', '2026-01-16', '2026-01-17', '2026-01-18', '2026-01-19', '2026-01-20'];
   const dailyReports = await Promise.all(days.map((d) => reportService.getDailyReport(d, 'UTC')));
 
   const sum = (field) => dailyReports.reduce((acc, r) => acc + toPaisa(r[field]), 0);
@@ -116,19 +124,22 @@ test('Invariants: daily totals equal the monthly report', async () => {
 });
 
 test('Invariants: grossProfit = knownRevenue - cogs and revenue = knownRevenue + costUnknownRevenue', async () => {
-  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-19', 'UTC');
-  // knownRevenue = 100 + 0 + 80 + 100 + 60 = 340
-  // costUnknownRevenue = 0 + 50 + 0 + 50 + 0 = 100
-  // revenue = 100 + 50 + 80 + 150 + 60 = 440 = 340 + 100
-  // cogs = 60 + 0 + 30 + 40 + 25 = 155
-  // grossProfit = 340 - 155 = 185
-  assert.equal(monthly.revenue, 440, 'revenue must be 440');
+  const monthly = await reportService.getPnlReport('2026-01-15', '2026-01-20', 'UTC');
+  // knownRevenue = (100-0) + 0 + (80-0) + (100-0) + (60-0) + (100-10) = 100+0+80+100+60+90 = 430
+  // costUnknownRevenue = 0 + 50 + 0 + 50 + 0 + 0 = 100
+  // revenue = 100 + 50 + 80 + 150 + 60 + 90 = 530 = 430 + 100
+  // cogs = 60 + 0 + 30 + 40 + 25 + 40 = 195
+  // grossProfit = 430 - 195 = 235
+  // stockLosses = 20
+  // expenses = 80
+  // netProfit = 235 - 80 - 20 = 135
+  assert.equal(monthly.revenue, 530, 'revenue must be 530');
   assert.equal(monthly.costUnknownRevenue, 100, 'costUnknownRevenue must be 100');
   assert.equal(monthly.costUnknownItemCount, 2, 'costUnknownItemCount must be 2');
-  assert.equal(monthly.cogs, 155, 'cogs must be 155');
-  assert.equal(monthly.grossProfit, 185, 'grossProfit must be 185');
+  assert.equal(monthly.cogs, 195, 'cogs must be 195');
+  assert.equal(monthly.grossProfit, 235, 'grossProfit must be 235');
   assert.equal(monthly.stockLosses, 20, 'stockLosses must be 20');
   assert.equal(monthly.expenses, 80, 'expenses must be 80');
-  assert.equal(monthly.netProfit, 185 - 80 - 20, 'netProfit must be 85');
+  assert.equal(monthly.netProfit, 135, 'netProfit must be 135');
   assert.equal(monthly.profitIsComplete, false, 'profitIsComplete must be false (unknown cost + stock loss with cost)');
 });
