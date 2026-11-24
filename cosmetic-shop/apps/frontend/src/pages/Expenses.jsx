@@ -719,7 +719,7 @@ export default function Expenses() {
                     type="text"
                     value={form.expenseName}
                     onChange={(event) => setForm((current) => ({ ...current, expenseName: event.target.value }))}
-                    placeholder="e.g. Lunch, Rent, Fazil"
+                    placeholder="e.g. Lunch, Rent"
                     className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] px-3 py-2.5 text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500"
                   />
                   <p className="mt-1 text-xs text-[var(--app-muted)]">Optional — group expenses by name/payee</p>
