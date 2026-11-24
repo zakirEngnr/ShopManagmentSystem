@@ -280,18 +280,6 @@ export default function Reports() {
               <span className="text-[var(--app-text-soft)] font-medium">Stock losses</span>
               <span className="font-bold text-amber-600 font-mono">- {formatCurrency(pnl.stockLosses)}</span>
             </div>
-            <div className="flex justify-between items-center text-sm pt-2">
-              <span className="text-[var(--app-text-soft)] font-medium">Customer payments received in this period (includes payments on manual debt)</span>
-              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.collected)}</span>
-            </div>
-            <div className="flex justify-between items-center text-sm pt-2">
-              <span className="text-[var(--app-text-soft)] font-medium">Credit given in this period still unpaid</span>
-              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.outstanding)}</span>
-            </div>
-            <div className="flex justify-between items-center text-sm pt-2">
-              <span className="text-[var(--app-text-soft)] font-medium">Total owed by customers</span>
-              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.totalReceivables)}</span>
-            </div>
             <div className={`flex justify-between items-center p-4 rounded-2xl border ${
               isLoss 
                 ? 'bg-red-50 border-red-200' 
@@ -303,6 +291,18 @@ export default function Reports() {
               <span className={`font-extrabold text-2xl font-mono ${isLoss ? 'text-red-700' : 'text-indigo-700'}`}>
                 {formatCurrency(pnl.netProfit)}
               </span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Customer payments received in this period (includes payments on manual debt)</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.collected)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Credit given in this period still unpaid</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.outstanding)}</span>
+            </div>
+            <div className="flex justify-between items-center text-sm pt-2">
+              <span className="text-[var(--app-text-soft)] font-medium">Total owed by customers</span>
+              <span className="font-bold text-[var(--app-text)] font-mono">{formatCurrency(pnl.totalReceivables)}</span>
             </div>
           </div>
         </div>
