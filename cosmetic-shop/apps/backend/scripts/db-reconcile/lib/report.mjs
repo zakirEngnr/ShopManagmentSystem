@@ -122,6 +122,31 @@ export function renderSummary(report) {
     p(' migration history: nothing to report');
   }
   p('');
+  p(' ledger balance check');
+  if (!report.ledger) {
+    p('   (not run)');
+  } else if (report.ledger.skipped) {
+    p(`   skipped: ${report.ledger.reason}`);
+  } else if (report.ledger.ok) {
+    p('   ok: every customer balance matches its KhataTransaction ledger');
+  } else {
+    for (const finding of report.ledger.findings) {
+      if (finding.reason === 'balance') {
+        p(
+          `   - customer ${finding.customerId} (${finding.name}): stored ${finding.storedBalance}, ` +
+            `ledger ${finding.ledgerBalance}, difference ${finding.difference}`,
+        );
+      } else if (finding.reason === 'unknown-type') {
+        p(
+          `   - customer ${finding.customerId} (${finding.name}): ` +
+            `${finding.unknownTypeCount} unknown KhataTransaction type row(s)`,
+        );
+      } else {
+        p(`   - ${finding.reason}: ${finding.detail ?? ''}`);
+      }
+    }
+  }
+  p('');
   p(' data preservation');
   if (!report.data) {
     p('   (no write operation was performed)');

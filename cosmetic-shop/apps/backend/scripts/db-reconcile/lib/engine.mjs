@@ -26,6 +26,7 @@ import {
 } from './history.mjs';
 import { introspect } from './introspect.mjs';
 import { foreignKeyCheck, integrityCheck, journalMode, openReadOnly, openWritable, sqliteVersion } from './sqlite.mjs';
+import { checkCustomerLedgerBalances } from './ledgerChecks.mjs';
 
 export async function reconcile({
   dbPath,
@@ -65,9 +66,11 @@ export async function reconcile({
   let dbMeta;
   let history;
   let classified;
+  let ledger;
   const effectsMissingByMigration = new Map();
   try {
     actualSpec = introspect(readDb);
+    ledger = checkCustomerLedgerBalances(readDb);
     dbMeta = {
       sqliteVersion: sqliteVersion(readDb),
       journalMode: journalMode(readDb),
@@ -165,6 +168,7 @@ export async function reconcile({
     history: historyItems,
     historyState: classified,
     dbMeta,
+    ledger,
     applyResult,
   };
 }

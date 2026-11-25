@@ -118,6 +118,7 @@ reproducible.
 | `classification.findings` | every non-`CORRECT` object with a human readable reason |
 | `plan` | the ordered plan, one entry per step, with its SQL and pre/post-checks |
 | `history` | the migration history report (read-only, manual actions only) |
+| `ledger` | customer balance vs `KhataTransaction` ledger check: `SALE`/`DEBT` increase, `PAYMENT`/`RETURN` decrease |
 | `data` | row-count comparison and fingerprint deltas after `--apply` |
 | `apply` | the execution log, the backups that were written and the abort reason (if any) |
 

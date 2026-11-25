@@ -262,6 +262,7 @@ async function main() {
     },
     plan: result.plan,
     history: result.history,
+    ledger: result.ledger,
     data: result.applyResult
       ? {
           tablesCompared: Object.keys(result.applyResult.before ?? {}).length,
@@ -315,7 +316,8 @@ async function main() {
   if (
     result.before.counts.MISSING ||
     result.before.counts.MISMATCH ||
-    result.before.counts.UNSUPPORTED
+    result.before.counts.UNSUPPORTED ||
+    result.ledger?.ok === false
   ) {
     return 2;
   }

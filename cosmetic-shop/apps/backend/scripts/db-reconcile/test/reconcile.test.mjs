@@ -13,12 +13,12 @@ import { execFileSync } from 'node:child_process';
 
 import { BACKEND_ROOT, resolveTargetPath } from '../lib/paths.mjs';
 import { TEST_DB_ROOT, ensureTestDbRoot } from '../../../test-support/dbGuard.js';
-import { SCENARIOS } from '../lib/scenarios.mjs';
+import { SCENARIOS, seedData } from '../lib/scenarios.mjs';
 import { reconcile } from '../lib/engine.mjs';
 import { openReadOnly, openWritable, all } from '../lib/sqlite.mjs';
 import { compare, summarise } from '../lib/compare.mjs';
 import { fingerprint, diffFingerprints, dataLossDeltas } from '../lib/fingerprint.mjs';
-import { buildSpecFromDdl, generateIntentDdl } from '../lib/expected.mjs';
+import { buildSpecFromDdl, buildSpecFromMigrations, generateIntentDdl } from '../lib/expected.mjs';
 import { classifyHistory, listMigrationNames, readHistory } from '../lib/history.mjs';
 import { runAppChecks } from '../app-check.mjs';
 
@@ -254,6 +254,52 @@ describe('scenarios A-G', () => {
       assert.equal(appResults.length, 42, 'the application check set must stay complete');
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+describe('ledger balance check', () => {
+  function buildLedgerDb() {
+    const dir = path.join(TMP, 'ledger');
+    fs.mkdirSync(dir, { recursive: true });
+    const dbPath = path.join(dir, 'ledger.db');
+    buildSpecFromMigrations(MIGRATIONS_DIR, dbPath);
+    const db = openWritable(dbPath);
+    try {
+      seedData(db, { withSuppliers: true, withIdempotency: true });
+      db.exec(`UPDATE "Customer" SET "balance" = 300 WHERE "id" = 2`);
+      db.exec(`INSERT INTO "KhataTransaction" ("customerId","type","amount","description","saleId","createdAt")
+               VALUES (1,'RETURN',200,'Returned one body lotion',2,'2026-01-20 10:00:00')`);
+      db.exec(`UPDATE "Customer" SET "balance" = 1300 WHERE "id" = 1`);
+    } finally {
+      db.close();
+    }
+    return { dbPath, dir };
+  }
+
+  test('a consistent ledger reports no mismatch', async () => {
+    const { dbPath, dir } = buildLedgerDb();
+    const result = await runReconcile(dbPath, { dir: path.join(dir, 'audit') });
+    assert.equal(result.ledger.ok, true, JSON.stringify(result.ledger.findings));
+    assert.deepEqual(result.ledger.findings, []);
+    assert.equal(result.before.counts.MISSING, 0);
+    assert.equal(result.before.counts.MISMATCH, 0);
+  });
+
+  test('removing a RETURN row is reported as a balance mismatch', async () => {
+    const { dbPath, dir } = buildLedgerDb();
+    const db = openWritable(dbPath);
+    try {
+      db.exec(`DELETE FROM "KhataTransaction" WHERE "type" = 'RETURN'`);
+    } finally {
+      db.close();
+    }
+    const result = await runReconcile(dbPath, { dir: path.join(dir, 'audit-missing-return') });
+    assert.equal(result.ledger.ok, false);
+    assert.ok(
+      result.ledger.findings.some((f) => f.reason === 'balance' && f.customerId === 1),
+      JSON.stringify(result.ledger.findings),
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
