@@ -69,6 +69,7 @@ model Product {
   saleItems    SaleItem[]
   purchaseItems PurchaseItem[]
   stockAdjusts StockAdjust[]
+  saleReturnItems SaleReturnItem[]
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
@@ -164,6 +165,7 @@ model Sale {
   customer        Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
   khataTransactions KhataTransaction[]
   items           SaleItem[]
+  saleReturns     SaleReturn[]
   paymentAllocations PaymentAllocation[]
   createdAt       DateTime   @default(now())
 
@@ -179,11 +181,56 @@ model SaleItem {
   unitPrice  Float
   unitCost   Float?
   total      Float
-  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  product    Product? @relation(fields: [productId], references: [id], onDelete: Restrict)
+  // How many units of this line have already been refunded through sale
+  // returns. Guarded by a conditional update so a line can never be returned
+  // beyond the quantity sold minus already returned units.
+  returnedQuantity Int @default(0)
+  sale              Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product           Product? @relation(fields: [productId], references: [id], onDelete: Restrict)
+  saleReturnItems   SaleReturnItem[]
 
   @@index([saleId])
   @@index([productId])
+}
+
+// A customer return of (part of) a sale. One return belongs to exactly one
+// sale and is keyed by an idempotency key so a repeated request replays the
+// same return instead of creating a second one. Revenue is reduced in the
+// period the return is created (report.service.js), not the sale's period.
+model SaleReturn {
+  id             Int       @id @default(autoincrement())
+  saleId         Int
+  sale           Sale      @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  customerId     Int?
+  customer       Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  // CASH/CARD/etc. non-credit sales are refunded in cash; KHATA sales reduce
+  // the customer's balance through a RETURN ledger entry.
+  refundMethod   String
+  total          Float
+  reason         String?
+  note           String?
+  idempotencyKey String?   @unique
+  createdAt      DateTime  @default(now())
+  items          SaleReturnItem[]
+
+  @@index([saleId])
+  @@index([createdAt])
+}
+
+model SaleReturnItem {
+  id            Int       @id @default(autoincrement())
+  saleReturnId  Int
+  saleReturn    SaleReturn @relation(fields: [saleReturnId], references: [id], onDelete: Cascade)
+  saleItemId    Int
+  saleItem      SaleItem  @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  productId     Int?
+  product       Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  quantity      Int
+  refundAmount  Float
+  unitCost      Float?    // snapshot of the sale item's unitCost at the time of the return
+  restock       Boolean   // true: product stock increased; false: unsellable, no stock change
+
+  @@index([saleItemId])
 }
 
 model StockAdjust {
@@ -240,6 +287,7 @@ model Customer {
   type         String             @default("RETAIL")
   transactions KhataTransaction[]
   sales        Sale[]
+  saleReturns  SaleReturn[]
   createdAt    DateTime           @default(now())
   updatedAt    DateTime           @updatedAt
 
