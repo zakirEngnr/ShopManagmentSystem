@@ -52,6 +52,8 @@ before(async () => {
   // insert a sale that existed before that migration.
   const cashReceivedMigration = migrationNames.find((name) => name.includes('cash_received'));
   assert.ok(cashReceivedMigration, 'a migration for the cash tender must exist');
+  const returnsMigration = migrationNames.find((name) => name.includes('add_sale_returns'));
+  assert.ok(returnsMigration, 'a migration for the sale returns must exist');
 
   const db = new DatabaseSync(dbPath);
   for (const name of migrationNames) {
@@ -66,12 +68,27 @@ before(async () => {
   );
   db.close();
 
-  // Now apply the rest of the chain, including the cashReceived migration.
+  // Apply the migrations between the cashReceived one and the sale returns
+  // one, then insert a SaleItem that existed before the sale returns
+  // migration. The returns migration rebuilds SaleItem, so this proves the
+  // rebuild is additive and does not lose the existing rows.
   const db2 = new DatabaseSync(dbPath);
-  let applied = false;
+  let appliedCash = false;
   for (const name of migrationNames) {
-    if (name === cashReceivedMigration) applied = true;
-    if (applied) applyMigration(db2, name);
+    if (name === returnsMigration) break;
+    if (name === cashReceivedMigration) appliedCash = true;
+    if (appliedCash) applyMigration(db2, name);
+  }
+  db2.exec(
+    `INSERT INTO "SaleItem" ("saleId","manualName","quantity","unitPrice","total")
+     VALUES ((SELECT "id" FROM "Sale" WHERE "invoiceNo" = 'INV-2020-0001'), 'Historical line', 1, 10, 10)`,
+  );
+
+  // Now apply the sale returns migration and any later migrations.
+  let appliedReturns = false;
+  for (const name of migrationNames) {
+    if (name === returnsMigration) appliedReturns = true;
+    if (appliedReturns) applyMigration(db2, name);
   }
   db2.close();
 
@@ -180,4 +197,130 @@ test('the migrated database accepts the idempotency key of a sale', async () => 
 
   const found = await prisma.sale.findUnique({ where: { idempotencyKey: key } });
   assert.equal(found.id, sale.id, 'the idempotency key must be usable in the migrated database');
+});
+
+/* ------------------------------------------------------------------ */
+/* Sale returns (Phase 3A)                                             */
+/* ------------------------------------------------------------------ */
+
+test('an existing SaleItem survives the sale returns migration with returnedQuantity 0', () => {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const row = db
+    .prepare('SELECT "manualName","quantity","unitPrice","total","returnedQuantity" FROM "SaleItem" WHERE "manualName" = ?')
+    .get('Historical line');
+  db.close();
+
+  assert.ok(row, 'the pre-migration sale item must still exist');
+  assert.equal(row.manualName, 'Historical line');
+  assert.equal(Number(row.quantity), 1);
+  assert.equal(Number(row.unitPrice), 10);
+  assert.equal(Number(row.total), 10);
+  assert.equal(row.returnedQuantity, 0, 'existing lines start with 0 returned units');
+});
+
+test('the migration chain creates the sale return tables and the returned quantity', () => {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+  const saleReturnColumns = db.prepare('PRAGMA table_info("SaleReturn")').all();
+  const saleReturnItemColumns = db.prepare('PRAGMA table_info("SaleReturnItem")').all();
+  const saleItemColumns = db.prepare('PRAGMA table_info("SaleItem")').all();
+  const saleReturnIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'SaleReturn'").all().map((r) => r.name);
+  const saleReturnItemIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'SaleReturnItem'").all().map((r) => r.name);
+  const saleReturnFks = db.prepare('PRAGMA foreign_key_list("SaleReturn")').all();
+  const saleReturnItemFks = db.prepare('PRAGMA foreign_key_list("SaleReturnItem")').all();
+  db.close();
+
+  assert.ok(tables.includes('SaleReturn'), 'the SaleReturn table must exist');
+  assert.ok(tables.includes('SaleReturnItem'), 'the SaleReturnItem table must exist');
+
+  assert.deepEqual(
+    saleReturnColumns.map((c) => c.name),
+    ['id', 'saleId', 'customerId', 'refundMethod', 'total', 'reason', 'note', 'idempotencyKey', 'createdAt'],
+    'SaleReturn must have exactly the columns of the migration',
+  );
+  assert.deepEqual(
+    saleReturnItemColumns.map((c) => c.name),
+    ['id', 'saleReturnId', 'saleItemId', 'productId', 'quantity', 'refundAmount', 'unitCost', 'restock'],
+    'SaleReturnItem must have exactly the columns of the migration',
+  );
+
+  const returnedQuantity = saleItemColumns.find((c) => c.name === 'returnedQuantity');
+  assert.ok(returnedQuantity, 'SaleItem must have a returnedQuantity column');
+  assert.equal(returnedQuantity.type, 'INTEGER');
+  assert.equal(Number(returnedQuantity.notnull), 1, 'returnedQuantity must be NOT NULL');
+  assert.equal(returnedQuantity.dflt_value, '0', 'returnedQuantity must default to 0');
+
+  assert.ok(saleReturnIndexes.includes('SaleReturn_idempotencyKey_key'));
+  assert.ok(saleReturnIndexes.includes('SaleReturn_saleId_idx'));
+  assert.ok(saleReturnIndexes.includes('SaleReturn_createdAt_idx'));
+  assert.ok(saleReturnItemIndexes.includes('SaleReturnItem_saleItemId_idx'));
+
+  const fk = (list, from) => list.find((row) => row.from === from);
+  assert.deepEqual(
+    { table: fk(saleReturnFks, 'saleId')?.table, onDelete: fk(saleReturnFks, 'saleId')?.on_delete },
+    { table: 'Sale', onDelete: 'RESTRICT' },
+  );
+  assert.deepEqual(
+    { table: fk(saleReturnFks, 'customerId')?.table, onDelete: fk(saleReturnFks, 'customerId')?.on_delete },
+    { table: 'Customer', onDelete: 'SET NULL' },
+  );
+  assert.deepEqual(
+    { table: fk(saleReturnItemFks, 'saleReturnId')?.table, onDelete: fk(saleReturnItemFks, 'saleReturnId')?.on_delete },
+    { table: 'SaleReturn', onDelete: 'CASCADE' },
+  );
+  assert.deepEqual(
+    { table: fk(saleReturnItemFks, 'saleItemId')?.table, onDelete: fk(saleReturnItemFks, 'saleItemId')?.on_delete },
+    { table: 'SaleItem', onDelete: 'RESTRICT' },
+  );
+  assert.deepEqual(
+    { table: fk(saleReturnItemFks, 'productId')?.table, onDelete: fk(saleReturnItemFks, 'productId')?.on_delete },
+    { table: 'Product', onDelete: 'SET NULL' },
+  );
+});
+
+test('the Prisma client and the migrated database agree on a sale return', async () => {
+  const sale = await prisma.sale.create({
+    data: {
+      invoiceNo: 'INV-2020-0005',
+      subtotal: 10,
+      discount: 0,
+      total: 10,
+      recognizedAmount: 10,
+      paymentMethod: 'CASH',
+      cashReceived: 10,
+      createdAt: new Date(),
+      items: { create: [{ manualName: 'Returned line', quantity: 1, unitPrice: 10, total: 10 }] },
+    },
+    include: { items: true },
+  });
+
+  const returned = await prisma.saleReturn.create({
+    data: {
+      saleId: sale.id,
+      refundMethod: 'CASH',
+      total: 10,
+      idempotencyKey: crypto.randomUUID(),
+      items: {
+        create: [{
+          saleItemId: sale.items[0].id,
+          quantity: 1,
+          refundAmount: 10,
+          restock: false,
+        }],
+      },
+    },
+    include: { items: true },
+  });
+
+  assert.ok(returned.id > 0);
+  assert.equal(returned.items.length, 1);
+  assert.equal(Number(returned.items[0].refundAmount), 10);
+  assert.equal(returned.items[0].restock, false);
+
+  await prisma.saleItem.update({
+    where: { id: sale.items[0].id },
+    data: { returnedQuantity: 1 },
+  });
+  const line = await prisma.saleItem.findUnique({ where: { id: sale.items[0].id } });
+  assert.equal(line.returnedQuantity, 1, 'the migrated database stores the returned quantity');
 });

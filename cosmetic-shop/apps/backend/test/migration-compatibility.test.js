@@ -23,6 +23,7 @@ const prismaBin = path.join(backendDir, 'node_modules', '.bin', 'prisma');
 
 const MIGRATION_CASH = '20261114090000_add_cash_received_to_sale';
 const MIGRATION_AUDIT = '20261115100000_add_expense_auditability';
+const MIGRATION_RETURNS = '20261125090000_add_sale_returns';
 
 let restoreService;
 let compatibility;
@@ -408,4 +409,44 @@ test('the server does not start on a database it cannot work with', async () => 
   const output = `${result.stdout || ''}${result.stderr || ''}`;
   assert.match(output, /not compatible with this version of the application/i);
   assert.match(output, /table "Setting" is missing/);
+});
+
+/* ------------------------------------------------------------------ */
+/* 18. an existing database without the sale return migration          */
+/* ------------------------------------------------------------------ */
+
+test('an existing database without the sale return migration is incompatible at startup', async () => {
+  const health = await import(backendUrl + 'src/services/databaseHealth.service.js');
+  const copy = path.join(workDir, 'shop-without-sale-returns.db');
+  fs.copyFileSync(ctx.dbFile, copy);
+
+  // Simulate a shop database from before the sale return migration: the two
+  // tables and the returnedQuantity column do not exist and the migration is
+  // not recorded.
+  const db = new DatabaseSync(copy);
+  try {
+    db.exec('DROP TABLE IF EXISTS "SaleReturnItem"');
+    db.exec('DROP TABLE IF EXISTS "SaleReturn"');
+    db.exec('ALTER TABLE "SaleItem" DROP COLUMN "returnedQuantity"');
+    db.prepare('DELETE FROM _prisma_migrations WHERE migration_name = ?').run(MIGRATION_RETURNS);
+  } finally {
+    db.close();
+  }
+
+  const check = await health.checkDatabaseHealth({ databasePath: copy });
+
+  assert.equal(check.ok, false, 'a database without the new migration must not be accepted');
+  assert.equal(check.structure.compatible, false);
+  assert.deepEqual(check.structure.missingTables.sort(), ['SaleReturn', 'SaleReturnItem']);
+  assert.deepEqual(check.structure.missingColumns, ['SaleItem.returnedQuantity']);
+
+  const message = check.errors.join(' ');
+  assert.match(message, /table "SaleReturn" is missing/);
+  assert.match(message, /table "SaleReturnItem" is missing/);
+  assert.match(message, /column "SaleItem\.returnedQuantity" is missing/);
+  assert.ok(
+    check.history.unrecorded.includes(MIGRATION_RETURNS),
+    'the missing migration must be reported as unrecorded too',
+  );
+  assert.equal(health.getDatabaseHealthSummary().compatible, false);
 });
