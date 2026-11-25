@@ -197,6 +197,56 @@ async function aggregateCogs(gte, lte) {
 }
 
 /**
+ * Returns created within [gte, lte] (the RETURN period, not the sale period).
+ *
+ * Per returned line:
+ *   - the refund reduces revenue in the period of the RETURN;
+ *   - a line with a known unitCost reduces knownRevenue, a line with an
+ *     unknown (null) unitCost reduces costUnknownRevenue;
+ *   - a RESTOCKED known-cost line also reverses its COGS
+ *     (unitCost * quantity), because the goods are sellable again;
+ *   - an unsellable return (restock = false) does not reverse COGS: its cost
+ *     is already in the COGS of the sale.
+ *
+ * All arithmetic is integer paisa so daily reports sum exactly to the
+ * monthly report.
+ */
+async function aggregateReturns(gte, lte) {
+  const returns = await prisma.saleReturn.findMany({
+    where: { createdAt: { gte, lte } },
+    include: { items: true },
+  });
+
+  let salesReturnsPaisa = 0;
+  let knownRevenuePaisa = 0;
+  let costUnknownRevenuePaisa = 0;
+  let cogsReversalPaisa = 0;
+
+  for (const saleReturn of returns) {
+    for (const item of saleReturn.items || []) {
+      const refundPaisa = toPaisa(Number(item.refundAmount ?? 0));
+      salesReturnsPaisa += refundPaisa;
+
+      if (item.unitCost !== null && item.unitCost !== undefined) {
+        knownRevenuePaisa += refundPaisa;
+        if (item.restock) {
+          cogsReversalPaisa += toPaisa(Number(item.unitCost)) * Number(item.quantity);
+        }
+      } else {
+        costUnknownRevenuePaisa += refundPaisa;
+      }
+    }
+  }
+
+  return {
+    salesReturns: fromPaisa(salesReturnsPaisa),
+    knownRevenue: fromPaisa(knownRevenuePaisa),
+    costUnknownRevenue: fromPaisa(costUnknownRevenuePaisa),
+    cogs: fromPaisa(cogsReversalPaisa),
+  };
+}
+
+/**
  * Stock losses: sum of abs(quantity) * unitCost for NEGATIVE stock
  * adjustments with a loss-type reason in [gte, lte]. Adjustments with a
  * null unitCost are counted but not valued (stockLossUnknownCount).
@@ -275,13 +325,20 @@ export async function getDailyReport(dateString, tz) {
   const gte = startOfDayShop(date, timezone);
   const lte = endOfDayShop(date, timezone);
 
-  const { salesCount, revenue, discount, collected, outstanding } = await aggregateSales(gte, lte);
+  const salesResult = await aggregateSales(gte, lte);
+  const { salesCount, discount, collected, outstanding } = salesResult;
+  const returnsResult = await aggregateReturns(gte, lte);
+  // Returns reduce revenue in the period in which the RETURN is created.
+  const revenue = toMoney(salesResult.revenue - returnsResult.salesReturns);
   const netSales = revenue;
   const cogsResult = await aggregateCogs(gte, lte);
-  const cogs = cogsResult.cogs;
-  const knownRevenue = cogsResult.knownRevenue;
-  const costUnknownRevenue = cogsResult.costUnknownRevenue;
+  const cogs = toMoney(cogsResult.cogs - returnsResult.cogs);
+  const knownRevenue = toMoney(cogsResult.knownRevenue - returnsResult.knownRevenue);
+  const costUnknownRevenue = toMoney(
+    cogsResult.costUnknownRevenue - returnsResult.costUnknownRevenue,
+  );
   const costUnknownItemCount = cogsResult.costUnknownItemCount;
+  const salesReturns = returnsResult.salesReturns;
   const expenses = await aggregateExpenses(date, date);
   const stockLossResult = await aggregateStockLosses(gte, lte);
   const stockLosses = stockLossResult.stockLosses;
@@ -300,6 +357,7 @@ export async function getDailyReport(dateString, tz) {
     outstanding,
     totalReceivables,
     netSales,
+    salesReturns,
     cogs,
     knownRevenue,
     grossProfit,
@@ -330,13 +388,20 @@ export async function getPnlReport(fromDate, toDate, tz) {
   const gte = startOfDayShop(from, timezone);
   const lte = endOfDayShop(to, timezone);
 
-  const { revenue, discount, collected, outstanding } = await aggregateSales(gte, lte);
+  const salesResult = await aggregateSales(gte, lte);
+  const { discount, collected, outstanding } = salesResult;
+  const returnsResult = await aggregateReturns(gte, lte);
+  // Returns reduce revenue in the period in which the RETURN is created.
+  const revenue = toMoney(salesResult.revenue - returnsResult.salesReturns);
   const netSales = revenue;
   const cogsResult = await aggregateCogs(gte, lte);
-  const cogs = cogsResult.cogs;
-  const knownRevenue = cogsResult.knownRevenue;
-  const costUnknownRevenue = cogsResult.costUnknownRevenue;
+  const cogs = toMoney(cogsResult.cogs - returnsResult.cogs);
+  const knownRevenue = toMoney(cogsResult.knownRevenue - returnsResult.knownRevenue);
+  const costUnknownRevenue = toMoney(
+    cogsResult.costUnknownRevenue - returnsResult.costUnknownRevenue,
+  );
   const costUnknownItemCount = cogsResult.costUnknownItemCount;
+  const salesReturns = returnsResult.salesReturns;
   const expenses = await aggregateExpenses(from, to);
   const stockLossResult = await aggregateStockLosses(gte, lte);
   const stockLosses = stockLossResult.stockLosses;
@@ -355,6 +420,7 @@ export async function getPnlReport(fromDate, toDate, tz) {
     outstanding,
     totalReceivables,
     netSales,
+    salesReturns,
     cogs,
     knownRevenue,
     grossProfit,
