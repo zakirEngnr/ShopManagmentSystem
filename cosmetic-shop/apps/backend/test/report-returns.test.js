@@ -15,6 +15,7 @@ const backendUrl = pathToFileURL(backendDir + path.sep).href;
 let prisma;
 let reportService;
 let returnService;
+let khataService;
 let ctx;
 let categoryId;
 let brandId;
@@ -28,6 +29,7 @@ before(async () => {
   assert.equal(process.env.DATABASE_URL, dbUrl);
   reportService = await import(backendUrl + 'src/services/report.service.js');
   returnService = await import(backendUrl + 'src/services/saleReturn.service.js');
+  khataService = await import(backendUrl + 'src/services/khata.service.js');
 
   categoryId = (await prisma.category.create({ data: { name: 'Report Return Category', type: 'COSMETIC' } })).id;
   brandId = (await prisma.brand.create({ data: { name: 'Report Return Brand' } })).id;
@@ -78,6 +80,52 @@ async function createReturn(sale, saleItem, quantity, restock, createdAt) {
     crypto.randomUUID(),
   );
   await prisma.saleReturn.update({ where: { id: result.id }, data: { createdAt } });
+  return result;
+}
+
+async function createCustomer({ name, type = 'RETAIL' }) {
+  return prisma.customer.create({
+    data: {
+      name,
+      phone: `+92312${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`,
+      type,
+      balance: 0,
+    },
+  });
+}
+
+async function createKhataSale({ invoiceNo, createdAt, customerId, items, subtotal, discount = 0, total }) {
+  return prisma.sale.create({
+    data: {
+      invoiceNo,
+      paymentMethod: 'KHATA',
+      subtotal,
+      discount,
+      total,
+      recognizedAmount: 0,
+      customerId,
+      createdAt,
+      items: { create: items },
+    },
+    include: { items: { orderBy: { id: 'asc' } } },
+  });
+}
+
+async function recordKhataSale(customerId, sale, amount, createdAt) {
+  const result = await khataService.recordSale(customerId, sale.id, amount, `KHATA sale ${sale.invoiceNo}`);
+  await prisma.khataTransaction.update({
+    where: { id: result.transaction.id },
+    data: { createdAt },
+  });
+  return result;
+}
+
+async function recordKhataPayment(customerId, amount, createdAt) {
+  const result = await khataService.recordPayment(customerId, amount, 'Payment');
+  await prisma.khataTransaction.update({
+    where: { id: result.transaction.id },
+    data: { createdAt },
+  });
   return result;
 }
 
@@ -281,4 +329,281 @@ test('returns reduce revenue in the return period and daily reports sum to the m
   for (const field of ['revenue', 'salesReturns', 'knownRevenue', 'costUnknownRevenue', 'cogs', 'grossProfit', 'netProfit']) {
     assert.equal(marSum(field), mar[field], `${field} must sum exactly to the March P&L`);
   }
+});
+
+test('collected money ignores RETURN ledger rows', async () => {
+  const customer = await prisma.customer.create({
+    data: {
+      name: 'Report Return Ledger Customer',
+      phone: `+92300${Date.now()}`,
+      type: 'RETAIL',
+      balance: 0,
+    },
+  });
+  const sale = await prisma.sale.create({
+    data: {
+      invoiceNo: 'REPORT-RET-KHATA-1',
+      paymentMethod: 'KHATA',
+      subtotal: 100,
+      discount: 0,
+      total: 100,
+      recognizedAmount: 0,
+      customerId: customer.id,
+      createdAt: new Date('2026-04-05T10:00:00Z'),
+      items: {
+        create: [{ productId: product.id, quantity: 5, unitPrice: 20, unitCost: 10, total: 100 }],
+      },
+    },
+    include: { items: { orderBy: { id: 'asc' } } },
+  });
+
+  await khataService.recordSale(customer.id, sale.id, 100, 'KHATA sale');
+  const payment = await khataService.recordPayment(customer.id, 40, 'Payment');
+  await prisma.khataTransaction.update({
+    where: { id: payment.transaction.id },
+    data: { createdAt: new Date('2026-04-10T10:00:00Z') },
+  });
+
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-04-20T10:00:00Z'));
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 40);
+  const saleRow = await prisma.sale.findUnique({ where: { id: sale.id } });
+  assert.equal(Number(saleRow.recognizedAmount), 60);
+
+  const apr = await reportService.getPnlReport('2026-04-01', '2026-04-30', 'UTC');
+  assert.equal(apr.revenue, 80);
+  assert.equal(apr.salesReturns, 20);
+  assert.equal(apr.collected, 40, 'a RETURN row must not be counted as collected money');
+  assert.equal(apr.outstanding, 40);
+});
+
+test('a. a KHATA return reduces revenue, collected stays payments-only and outstanding follows recognizedAmount', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA A' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-A-1',
+    createdAt: new Date('2026-05-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+  });
+  await recordKhataSale(customer.id, sale, 100, new Date('2026-05-05T10:00:00Z'));
+  await recordKhataPayment(customer.id, 40, new Date('2026-05-10T10:00:00Z'));
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-05-20T10:00:00Z'));
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 10);
+  const saleRow = await prisma.sale.findUnique({ where: { id: sale.id } });
+  assert.equal(Number(saleRow.recognizedAmount), 90);
+
+  const may = await reportService.getPnlReport('2026-05-01', '2026-05-31', 'UTC');
+  assert.equal(may.revenue, 50);
+  assert.equal(may.salesReturns, 50);
+  assert.equal(may.collected, 40);
+  assert.equal(may.outstanding, 10);
+  assert.equal(may.knownRevenue, 50);
+  assert.equal(may.cogs, 10);
+  assert.equal(may.grossProfit, 40);
+  assert.equal(may.netProfit, 40);
+  assertInvariants(may);
+});
+
+test('b. a fully paid KHATA return creates an advance but collected and outstanding stay correct', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA B' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-B-1',
+    createdAt: new Date('2026-06-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 1, unitPrice: 100, unitCost: 10, total: 100 }],
+  });
+  await recordKhataSale(customer.id, sale, 100, new Date('2026-06-05T10:00:00Z'));
+  await recordKhataPayment(customer.id, 100, new Date('2026-06-10T10:00:00Z'));
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-06-20T10:00:00Z'));
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), -100);
+
+  const jun = await reportService.getPnlReport('2026-06-01', '2026-06-30', 'UTC');
+  assert.equal(jun.revenue, 0);
+  assert.equal(jun.salesReturns, 100);
+  assert.equal(jun.collected, 100);
+  assert.equal(jun.outstanding, 0);
+  assert.equal(jun.knownRevenue, 0);
+  assert.equal(jun.cogs, 0);
+  assert.equal(jun.grossProfit, 0);
+  assert.equal(jun.netProfit, 0);
+  assertInvariants(jun);
+});
+
+test('c. a manual debt is excluded from report outstanding after a KHATA return', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA C', type: 'BUSINESS' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-C-1',
+    createdAt: new Date('2026-07-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+  });
+  await recordKhataSale(customer.id, sale, 100, new Date('2026-07-05T10:00:00Z'));
+  const debt = await khataService.recordDebt(customer.id, 30, 'Manual debt');
+  await prisma.khataTransaction.update({
+    where: { id: debt.transaction.id },
+    data: { createdAt: new Date('2026-07-06T10:00:00Z') },
+  });
+  await recordKhataPayment(customer.id, 40, new Date('2026-07-10T10:00:00Z'));
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-07-20T10:00:00Z'));
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 40);
+
+  const jul = await reportService.getPnlReport('2026-07-01', '2026-07-31', 'UTC');
+  assert.equal(jul.revenue, 50);
+  assert.equal(jul.salesReturns, 50);
+  assert.equal(jul.collected, 40);
+  assert.equal(jul.outstanding, 10);
+  assert.equal(jul.knownRevenue, 50);
+  assert.equal(jul.cogs, 10);
+  assert.equal(jul.grossProfit, 40);
+  assertInvariants(jul);
+});
+
+test('d. daily reports for a KHATA return day sum to the month', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA D' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-D-1',
+    createdAt: new Date('2026-08-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+  });
+  await recordKhataSale(customer.id, sale, 100, new Date('2026-08-05T10:00:00Z'));
+  await recordKhataPayment(customer.id, 40, new Date('2026-08-10T10:00:00Z'));
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-08-20T10:00:00Z'));
+
+  const aug5 = await reportService.getDailyReport('2026-08-05', 'UTC');
+  const aug10 = await reportService.getDailyReport('2026-08-10', 'UTC');
+  const aug20 = await reportService.getDailyReport('2026-08-20', 'UTC');
+  const aug = await reportService.getPnlReport('2026-08-01', '2026-08-31', 'UTC');
+
+  assert.equal(aug5.revenue, 100);
+  assert.equal(aug5.collected, 0);
+  assert.equal(aug5.outstanding, 10);
+  assert.equal(aug10.revenue, 0);
+  assert.equal(aug10.collected, 40);
+  assert.equal(aug20.revenue, -50);
+  assert.equal(aug20.salesReturns, 50);
+  assert.equal(aug20.collected, 0);
+  assert.equal(aug5.revenue + aug10.revenue + aug20.revenue, aug.revenue);
+  assert.equal(aug5.collected + aug10.collected + aug20.collected, aug.collected);
+  assert.equal(aug.revenue, 50);
+  assert.equal(aug.collected, 40);
+  assert.equal(aug.outstanding, 10);
+  assertInvariants(aug);
+});
+
+test('e. a discounted KHATA return refunds the net line and reports it', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA E' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-E-1',
+    createdAt: new Date('2026-09-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 150,
+    discount: 30,
+    total: 120,
+    items: [{ productId: product.id, quantity: 3, unitPrice: 50, unitCost: 10, total: 150 }],
+  });
+  await recordKhataSale(customer.id, sale, 120, new Date('2026-09-05T10:00:00Z'));
+  await recordKhataPayment(customer.id, 60, new Date('2026-09-10T10:00:00Z'));
+  const returned = await createReturn(sale, sale.items[0], 1, true, new Date('2026-09-20T10:00:00Z'));
+  assert.equal(Number(returned.total), 40);
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 20);
+  const saleRow = await prisma.sale.findUnique({ where: { id: sale.id } });
+  assert.equal(Number(saleRow.recognizedAmount), 100);
+
+  const sep = await reportService.getPnlReport('2026-09-01', '2026-09-30', 'UTC');
+  assert.equal(sep.revenue, 80);
+  assert.equal(sep.salesReturns, 40);
+  assert.equal(sep.collected, 60);
+  assert.equal(sep.outstanding, 20);
+  assert.equal(sep.knownRevenue, 80);
+  assert.equal(sep.cogs, 20);
+  assert.equal(sep.grossProfit, 60);
+  assert.equal(sep.netProfit, 60);
+  assertInvariants(sep);
+});
+
+test('f. a manual KHATA line return affects unknown-cost revenue and profit completeness', async () => {
+  const customer = await createCustomer({ name: 'Report KHATA F' });
+  const sale = await createKhataSale({
+    invoiceNo: 'REPORT-RET-F-1',
+    createdAt: new Date('2026-10-05T10:00:00Z'),
+    customerId: customer.id,
+    subtotal: 100,
+    total: 100,
+    items: [{ manualName: 'Manual KHATA line', quantity: 2, unitPrice: 50, total: 100 }],
+  });
+  await recordKhataSale(customer.id, sale, 100, new Date('2026-10-05T10:00:00Z'));
+  await recordKhataPayment(customer.id, 40, new Date('2026-10-10T10:00:00Z'));
+  const adjustmentsBefore = await prisma.stockAdjust.count();
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-10-20T10:00:00Z'));
+  assert.equal(await prisma.stockAdjust.count(), adjustmentsBefore);
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 10);
+
+  const oct = await reportService.getPnlReport('2026-10-01', '2026-10-31', 'UTC');
+  assert.equal(oct.revenue, 50);
+  assert.equal(oct.salesReturns, 50);
+  assert.equal(oct.knownRevenue, 0);
+  assert.equal(oct.costUnknownRevenue, 50);
+  assert.equal(oct.cogs, 0);
+  assert.equal(oct.costUnknownItemCount, 1);
+  assert.equal(oct.profitIsComplete, false);
+  assert.equal(oct.collected, 40);
+  assert.equal(oct.outstanding, 10);
+  assertInvariants(oct);
+});
+
+test('g. a cash return writes no RETURN ledger and does not reduce collected', async () => {
+  const customer = await createCustomer({ name: 'Report Cash G' });
+  const sale = await prisma.sale.create({
+    data: {
+      invoiceNo: 'REPORT-RET-G-1',
+      paymentMethod: 'CASH',
+      subtotal: 100,
+      discount: 0,
+      total: 100,
+      cashReceived: 100,
+      recognizedAmount: 100,
+      customerId: customer.id,
+      createdAt: new Date('2026-11-05T10:00:00Z'),
+      items: {
+        create: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+      },
+    },
+    include: { items: { orderBy: { id: 'asc' } } },
+  });
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-11-20T10:00:00Z'));
+
+  const customerRow = await prisma.customer.findUnique({ where: { id: customer.id } });
+  assert.equal(Number(customerRow.balance), 0);
+  assert.equal(await prisma.khataTransaction.count({ where: { customerId: customer.id } }), 0);
+
+  const nov = await reportService.getPnlReport('2026-11-01', '2026-11-30', 'UTC');
+  assert.equal(nov.revenue, 50);
+  assert.equal(nov.salesReturns, 50);
+  assert.equal(nov.collected, 100);
+  assert.equal(nov.outstanding, 0);
+  assert.equal(nov.knownRevenue, 50);
+  assert.equal(nov.cogs, 10);
+  assert.equal(nov.grossProfit, 40);
+  assert.equal(nov.netProfit, 40);
+  assertInvariants(nov);
 });
