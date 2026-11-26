@@ -607,3 +607,135 @@ test('g. a cash return writes no RETURN ledger and does not reduce collected', a
   assert.equal(nov.netProfit, 40);
   assertInvariants(nov);
 });
+
+test('R4 a discounted sale partial return refunds the net price and matches the refund rows', async () => {
+  const sale = await createSale({
+    invoiceNo: 'REPORT-RET-R4-1',
+    createdAt: new Date('2027-04-05T10:00:00Z'),
+    subtotal: 150,
+    discount: 30,
+    total: 120,
+    items: [{ productId: product.id, quantity: 3, unitPrice: 50, unitCost: 10, total: 150 }],
+  });
+  const returned = await createReturn(sale, sale.items[0], 1, true, new Date('2027-04-20T10:00:00Z'));
+  assert.equal(Number(returned.total), 40);
+
+  const refundRows = await prisma.saleReturnItem.findMany({ where: { saleItemId: sale.items[0].id } });
+  assert.equal(refundRows.length, 1);
+  const refundPaisa = refundRows.reduce(
+    (sum, row) => sum + Math.round(Number(row.refundAmount) * 100),
+    0,
+  );
+  assert.equal(refundPaisa, 4000);
+
+  const apr = await reportService.getPnlReport('2027-04-01', '2027-04-30', 'UTC');
+  assert.equal(apr.revenue, 80);
+  assert.equal(apr.salesReturns, 40);
+  assert.equal(apr.salesReturns, refundPaisa / 100, 'the report agrees with the refund rows');
+  assert.equal(apr.revenue, Math.round(Number(sale.total) * 100 - refundPaisa) / 100);
+  assert.equal(apr.cogs, 20);
+  assert.equal(apr.grossProfit, 60);
+  assert.equal(apr.netProfit, 60);
+  assertInvariants(apr);
+});
+
+test('R6 a three-month P&L equals the sum of the three monthly P&Ls', async () => {
+  const janSale = await createSale({
+    invoiceNo: 'REPORT-RET-R6-JAN',
+    createdAt: new Date('2027-01-05T10:00:00Z'),
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+  });
+  await createReturn(janSale, janSale.items[0], 1, true, new Date('2027-01-20T10:00:00Z'));
+
+  await createSale({
+    invoiceNo: 'REPORT-RET-R6-FEB',
+    createdAt: new Date('2027-02-05T10:00:00Z'),
+    subtotal: 30,
+    total: 30,
+    items: [{ manualName: 'R6 manual line', quantity: 1, unitPrice: 30, unitCost: null, total: 30 }],
+  });
+
+  const marSale = await createSale({
+    invoiceNo: 'REPORT-RET-R6-MAR',
+    createdAt: new Date('2027-03-05T10:00:00Z'),
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 1, unitPrice: 100, unitCost: 10, total: 100 }],
+  });
+  await createReturn(marSale, marSale.items[0], 1, false, new Date('2027-03-20T10:00:00Z'));
+
+  const months = [
+    await reportService.getPnlReport('2027-01-01', '2027-01-31', 'UTC'),
+    await reportService.getPnlReport('2027-02-01', '2027-02-28', 'UTC'),
+    await reportService.getPnlReport('2027-03-01', '2027-03-31', 'UTC'),
+  ];
+  const range = await reportService.getPnlReport('2027-01-01', '2027-03-31', 'UTC');
+
+  assert.equal(months[0].revenue, 50);
+  assert.equal(months[0].salesReturns, 50);
+  assert.equal(months[1].revenue, 30);
+  assert.equal(months[1].costUnknownRevenue, 30);
+  assert.equal(months[2].revenue, 0);
+  assert.equal(months[2].salesReturns, 100);
+  assert.equal(range.revenue, 80);
+  assert.equal(range.salesReturns, 150);
+  assert.equal(range.knownRevenue, 50);
+  assert.equal(range.costUnknownRevenue, 30);
+  assert.equal(range.cogs, 20);
+  assert.equal(range.grossProfit, 30);
+  assert.equal(range.netProfit, 30);
+
+  const fields = [
+    'revenue',
+    'salesReturns',
+    'knownRevenue',
+    'costUnknownRevenue',
+    'cogs',
+    'grossProfit',
+    'netProfit',
+    'discount',
+    'expenses',
+    'stockLosses',
+  ];
+  for (const field of fields) {
+    const sum = months.reduce((total, month) => total + Math.round(month[field] * 100), 0) / 100;
+    assert.equal(sum, range[field], `${field} must equal the sum of the three monthly P&Ls`);
+  }
+  assertInvariants(range);
+  for (const month of months) assertInvariants(month);
+});
+
+test('R2 returns at the Karachi month boundary land in the correct month', async () => {
+  const beforeNov = await reportService.getPnlReport('2026-11-01', '2026-11-30', 'Asia/Karachi');
+  const beforeDec = await reportService.getPnlReport('2026-12-01', '2026-12-31', 'Asia/Karachi');
+
+  const sale = await createSale({
+    invoiceNo: 'REPORT-RET-R2-1',
+    createdAt: new Date('2026-10-05T10:00:00Z'),
+    subtotal: 100,
+    total: 100,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 50, unitCost: 10, total: 100 }],
+  });
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-11-30T18:59:59Z'));
+  await createReturn(sale, sale.items[0], 1, true, new Date('2026-11-30T19:00:00Z'));
+
+  const nov = await reportService.getPnlReport('2026-11-01', '2026-11-30', 'Asia/Karachi');
+  const dec = await reportService.getPnlReport('2026-12-01', '2026-12-31', 'Asia/Karachi');
+  const delta = (after, before, field) =>
+    Math.round((after[field] - before[field]) * 100) / 100;
+
+  for (const [field, expected] of Object.entries({
+    revenue: -50,
+    salesReturns: 50,
+    cogs: -10,
+    grossProfit: -40,
+    netProfit: -40,
+  })) {
+    assert.equal(delta(nov, beforeNov, field), expected, `November ${field}`);
+    assert.equal(delta(dec, beforeDec, field), expected, `December ${field}`);
+  }
+  assertInvariants(nov);
+  assertInvariants(dec);
+});
