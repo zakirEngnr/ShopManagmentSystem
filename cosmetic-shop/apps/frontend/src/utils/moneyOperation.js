@@ -1,17 +1,18 @@
 /**
  * The money-operation controller: one implementation of the "may this
- * request be sent?" rules, shared by all five money-writing workflows.
+ * request be sent?" rules, shared by all six money-writing workflows.
  *
  *   POST /sales                  (POS, including KHATA)
  *   POST /purchases
  *   POST /suppliers/:id/payment
  *   POST /customers/:id/payment
  *   POST /customers/:id/debt
+ *   POST /sales/:id/returns
  *
  * WHY A CONTROLLER
  *
  * The rules below are the difference between one transaction and two. They
- * were copy-pasted into five pages before, and a copy that forgets one rule
+ * were copy-pasted into six pages before, and a copy that forgets one rule
  * is a copy that can duplicate a transaction. The controller is framework
  * agnostic, so the rules can be tested against a REAL backend and a
  * disposable database without a browser.

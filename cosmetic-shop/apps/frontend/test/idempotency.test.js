@@ -5,7 +5,7 @@
 //   1. the key holder, which decides WHEN a key is created, pinned, released
 //      or abandoned, and WHICH payload goes with it;
 //   2. the money-operation controller, which is the code path every one of
-//      the five money-writing workflows uses;
+//      the six money-writing workflows uses;
 //   3. the API helpers, which must put the key AND the unchanged body on the
 //      wire for every money-writing operation.
 //
@@ -50,13 +50,14 @@ import {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/** The five money-writing workflows. */
+/** The six money-writing workflows. */
 const WORKFLOWS = [
   { operation: 'POST /sales', label: 'sale' },
   { operation: 'POST /purchases', label: 'purchase' },
   { operation: 'POST /suppliers/:id/payment', label: 'payment' },
   { operation: 'POST /customers/:id/payment', label: 'payment' },
   { operation: 'POST /customers/:id/debt', label: 'debt entry' },
+  { operation: 'POST /sales/:id/returns', label: 'return' },
 ];
 
 /** A minimal sessionStorage stand-in. */

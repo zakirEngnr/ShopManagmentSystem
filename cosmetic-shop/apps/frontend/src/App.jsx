@@ -5,6 +5,7 @@ import AppLayout from './layouts/AppLayout';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import POS from './pages/POS';
+import SaleDetail from './pages/SaleDetail';
 import Products from './pages/Products';
 import Reports from './pages/Reports';
 import Expenses from './pages/Expenses';
@@ -282,6 +283,7 @@ function AppRouter() {
       >
         <Route index element={<Dashboard />} />
         <Route path="pos" element={<POS />} />
+        <Route path="sales/:id" element={<SaleDetail />} />
         <Route path="products" element={<Products />} />
         <Route path="customers" element={<Customers />} />
         <Route path="customers/outstanding" element={<OutstandingCustomers />} />

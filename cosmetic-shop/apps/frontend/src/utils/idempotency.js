@@ -117,8 +117,9 @@ export function requireIdempotencyKey(key, operation) {
  *   POST /suppliers/:id/payment  supplier.controller -> supplier.service
  *   POST /customers/:id/payment  khata.controller   -> khata.service
  *   POST /customers/:id/debt     khata.controller   -> khata.service
+ *   POST /sales/:id/returns      saleReturn.controller -> saleReturn.service
  *
- * In all five the write happens inside ONE Prisma transaction that rolls back
+ * In all six the write happens inside ONE Prisma transaction that rolls back
  * on any error, and every validation is raised BEFORE the first write or
  * inside that transaction:
  *
@@ -185,6 +186,9 @@ export const DEFINITIVE_STATUSES_BY_OPERATION = Object.freeze({
     400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 428, 429,
   ]),
   'POST /customers/:id/debt': Object.freeze([
+    400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 428, 429,
+  ]),
+  'POST /sales/:id/returns': Object.freeze([
     400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 428, 429,
   ]),
 });
