@@ -20,6 +20,7 @@ import {
   Calendar,
   ArrowUpRight,
   ArrowDownRight,
+  RotateCcw,
 } from 'lucide-react';
 import {
   fetchCustomer,
@@ -29,7 +30,12 @@ import {
   buildCustomerPaymentPayload,
   buildCustomerDebtPayload,
 } from '../api/customers';
-import { computeRunningBalances, computePageAnchor, netBalanceEffect } from '../utils/ledger.js';
+import {
+  computeRunningBalances,
+  computePageAnchor,
+  netBalanceEffect,
+  getTransactionBalanceEffect,
+} from '../utils/ledger.js';
 import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useUnresolvedOperations } from '../hooks/useUnresolvedOperations.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
@@ -79,6 +85,7 @@ const TYPE_CONFIG = {
   SALE:       { label: 'Credit Sale',       icon: Receipt,     debit: true,  accent: 'text-amber-600 dark:text-amber-400',   ring: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' },
   DEBT:       { label: 'Manual Debt',       icon: TrendingUp,  debit: true,  accent: 'text-purple-600 dark:text-purple-400', ring: 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300' },
   PAYMENT:    { label: 'Payment Received',  icon: Banknote,    debit: false, accent: 'text-emerald-600 dark:text-emerald-400', ring: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' },
+  RETURN:     { label: 'Return',            icon: RotateCcw,   debit: false, accent: 'text-teal-600 dark:text-teal-400',       ring: 'bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300' },
   ADJUSTMENT: { label: 'Manual Adjustment', icon: Wallet,      debit: true,  accent: 'text-slate-600 dark:text-slate-400',   ring: 'bg-slate-100 text-slate-700 dark:bg-slate-900/40 dark:text-slate-300' },
 };
 
@@ -636,8 +643,8 @@ export default function CustomerLedger() {
   const owesAmount = Math.max(Number(customer.balance ?? 0), 0);
   const hasOutstanding = owesAmount > 0;
   const advanceAmount = Math.max(-Number(customer.balance ?? 0), 0);
-  const totalDebits = transactions.filter((t) => t.type !== 'PAYMENT').reduce((s, t) => s + Number(t.amount ?? 0), 0);
-  const totalCredits = transactions.filter((t) => t.type === 'PAYMENT').reduce((s, t) => s + Number(t.amount ?? 0), 0);
+  const totalDebits = transactions.filter((t) => getTransactionBalanceEffect(t) >= 0).reduce((s, t) => s + Number(t.amount ?? 0), 0);
+  const totalCredits = transactions.filter((t) => getTransactionBalanceEffect(t) < 0).reduce((s, t) => s + Number(t.amount ?? 0), 0);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -787,7 +794,7 @@ export default function CustomerLedger() {
           label="Total credits (this page)"
           value={formatCurrency(totalCredits)}
           tone="emerald"
-          hint="Payments received"
+          hint="Payments received + returns"
         />
       </div>
 
@@ -824,7 +831,7 @@ export default function CustomerLedger() {
               const cfg = TYPE_CONFIG[tx.type] || TYPE_CONFIG.ADJUSTMENT;
               const Icon = cfg.icon;
               const amount = Number(tx.amount ?? 0);
-              const isPayment = tx.type === 'PAYMENT';
+              const isCredit = getTransactionBalanceEffect(tx) < 0;
               const row = balanceById.get(tx.id);
               return (
                 <li key={tx.id} className="group px-5 py-4 hover:bg-[var(--app-panel-2)]/40 transition-colors">
@@ -857,11 +864,9 @@ export default function CustomerLedger() {
                     </div>
 
                     <div className="text-right shrink-0">
-                      <p className={`text-sm font-bold tabular-nums inline-flex items-center gap-1 ${
-                        isPayment ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-                      }`}>
-                        {isPayment ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
-                        {isPayment ? '-' : '+'}{formatCurrency(amount)}
+                      <p className={`text-sm font-bold tabular-nums inline-flex items-center gap-1 ${cfg.accent}`}>
+                        {isCredit ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
+                        {isCredit ? '-' : '+'}{formatCurrency(amount)}
                       </p>
                       {row && (
                         <p className="mt-0.5 text-[11px] text-[var(--app-muted)] tabular-nums">

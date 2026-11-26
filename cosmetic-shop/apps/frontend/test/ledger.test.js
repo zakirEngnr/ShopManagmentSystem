@@ -28,12 +28,14 @@ function page(...rowsOldestFirst) {
 const SALE = (amount, id) => ({ id, type: 'SALE', amount });
 const PAYMENT = (amount, id) => ({ id, type: 'PAYMENT', amount });
 const DEBT = (amount, id) => ({ id, type: 'DEBT', amount });
+const RETURN = (amount, id) => ({ id, type: 'RETURN', amount });
 
-test('transaction effect: PAYMENT reduces the balance, every other type increases it', () => {
+test('transaction effect: PAYMENT and RETURN reduce the balance, the other types increase it', () => {
   assert.equal(getTransactionBalanceEffect({ type: 'SALE', amount: 100 }), 100);
   assert.equal(getTransactionBalanceEffect({ type: 'DEBT', amount: 50 }), 50);
   assert.equal(getTransactionBalanceEffect({ type: 'ADJUSTMENT', amount: 25 }), 25);
   assert.equal(getTransactionBalanceEffect({ type: 'PAYMENT', amount: 30 }), -30);
+  assert.equal(getTransactionBalanceEffect({ type: 'RETURN', amount: 15 }), -15);
   assert.equal(getTransactionBalanceEffect({ type: 'SALE', amount: 0 }), 0);
 });
 
@@ -115,6 +117,20 @@ test('case 5: multiple transactions that end at a zero balance', () => {
   assert.equal(rows[3].before, 0);
   assert.equal(rows[3].after, 100);
   assert.equal(rows[0].after, 40, 'the newest row must show the customer balance');
+});
+
+test('case 5c: a return reduces the balance like a payment', () => {
+  // oldest -> newest: SALE 100, RETURN 30 ; customer.balance = 70
+  const transactions = page(SALE(100, 1), RETURN(30, 2));
+  const rows = computeRunningBalances(transactions, 70);
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 2);
+  assert.equal(rows[0].before, 100);
+  assert.equal(rows[0].after, 70);
+  assert.equal(rows[1].id, 1);
+  assert.equal(rows[1].before, 0);
+  assert.equal(rows[1].after, 100);
 });
 
 test('case 5b: a debt entry also increases the balance', () => {

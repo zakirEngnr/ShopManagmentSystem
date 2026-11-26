@@ -18,6 +18,7 @@
  *   - `recordSale()`    -> `customer.balance += amount`  (SALE)
  *   - `recordPayment()` -> `customer.balance -= amount`  (PAYMENT)
  *   - `recordDebt()`    -> `customer.balance += amount`  (DEBT)
+ *   - a sale return     -> `customer.balance -= amount`  (RETURN)
  *
  * Every other type (for example a legacy ADJUSTMENT row) increases the
  * balance, which is what the ledger view has always assumed.
@@ -25,7 +26,7 @@
 export function getTransactionBalanceEffect(transaction) {
   const amount = Number(transaction?.amount ?? 0);
   if (!Number.isFinite(amount)) return 0;
-  return transaction?.type === 'PAYMENT' ? -amount : amount;
+  return transaction?.type === 'PAYMENT' || transaction?.type === 'RETURN' ? -amount : amount;
 }
 
 /**

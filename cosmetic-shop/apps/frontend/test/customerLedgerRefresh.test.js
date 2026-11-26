@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createHarness } from './support/reactHarness.js';
+import { createHarness, textOf } from './support/reactHarness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(here, '..');
@@ -518,6 +518,52 @@ test('F-13.2.2: switching customer ids does not reuse another customer, and an o
   assert.doesNotMatch(text, /Ali Khan/, "the first customer's data must not be reused");
   assert.equal(heroBalance(text), 'Rs. 500', "the second customer's balance must be shown");
   assert.doesNotMatch(text, /Rs\. 1,000/, "the first customer's balance must not leak into the second ledger");
+
+  harness.unmount();
+});
+
+test('F-13.2.2: RETURN is shown as a credit, reduces the running balance, and is not counted as a payment', async () => {
+  const backend = installBackend();
+  backend.state.customers.get(1).balance = 700;
+  backend.state.ledgers.set(1, [
+    {
+      id: 11,
+      customerId: 1,
+      type: 'RETURN',
+      amount: 300,
+      description: 'Return for invoice INV-2026-0001',
+      saleId: 5,
+      createdAt: '2026-01-03T00:00:00.000Z',
+    },
+    {
+      id: 10,
+      customerId: 1,
+      type: 'SALE',
+      amount: 1000,
+      description: 'Credit sale INV-2026-0001',
+      saleId: 5,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    },
+  ]);
+
+  const { harness } = mountLedger(1);
+  await harness.settle();
+  const text = harness.text().replace(/\s+/g, ' ');
+  // The stat cards are function components; the harness's text() does not
+  // descend into them, so collect the rendered host text as well.
+  const collectedText = harness.collect().map((element) => textOf(element)).join(' ').replace(/\s+/g, ' ');
+
+  assert.match(text, /Return/, 'the RETURN row must have its own Return label');
+  assert.match(text, /Return for invoice INV-2026-0001/, 'the invoice must be visible');
+  assert.match(text, /-Rs\. 300/, 'RETURN must be rendered with a negative sign');
+  assert.match(collectedText, /Total credits \(this page\) Rs\. 300/, 'RETURN must be included in credits');
+  assert.match(collectedText, /Total debits \(this page\) Rs\. 1,000/, 'RETURN must not be included in debits');
+  assert.match(collectedText, /Payments received \+ returns/, 'the credits hint must not call returns payments received');
+
+  const returnRow = text.slice(text.indexOf('Return'), text.indexOf('Credit Sale'));
+  assert.match(returnRow, /Bal: Rs\. 700/, 'the newest RETURN row must show the reduced balance');
+  const saleRow = text.slice(text.indexOf('Credit Sale'));
+  assert.match(saleRow, /Bal: Rs\. 1,000/, 'the older sale must keep its historical balance');
 
   harness.unmount();
 });
