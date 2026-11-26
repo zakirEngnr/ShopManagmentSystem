@@ -67,3 +67,43 @@ export const createSaleSchema = z.object({
   },
   'customerId is required for KHATA sales'
 );
+
+/**
+ * Zod schema for the sales history list.
+ *
+ * `from` and `to` are calendar dates in the shop timezone (YYYY-MM-DD).
+ * `invoiceNo` is a partial, case-insensitive invoice-number search.
+ */
+export const saleListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    from: z.string().trim().max(64).optional(),
+    to: z.string().trim().max(64).optional(),
+    invoiceNo: z.string().trim().max(64).optional(),
+  })
+  .strict()
+  .refine(
+    (data) => {
+      const values = [data.from, data.to].filter(Boolean);
+      return values.every((value) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const [year, month, day] = value.split('-').map(Number);
+        const check = new Date(Date.UTC(year, month - 1, day));
+        return (
+          check.getUTCFullYear() === year &&
+          check.getUTCMonth() === month - 1 &&
+          check.getUTCDate() === day
+        );
+      });
+    },
+    {
+      message: 'Invalid date',
+      path: ['from'],
+    },
+  );
+
+export default {
+  createSaleSchema,
+  saleListQuerySchema,
+};

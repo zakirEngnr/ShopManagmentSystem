@@ -1,10 +1,11 @@
 import { prisma } from '../db/prisma.js';
-import { createSaleSchema } from '../schemas/sale.schema.js';
+import { createSaleSchema, saleListQuerySchema } from '../schemas/sale.schema.js';
 import { httpError, mapPrismaError } from '../utils/prismaErrors.js';
 import { add, multiply, subtract, toPaisa, fromPaisa } from '../utils/money.js';
 import { formatInvoiceNo } from '../utils/invoiceNo.js';
 import { recordSale } from '../services/khata.service.js';
 import { PAYMENT_METHODS, INVOICE_PREFIX } from '../config/constants.js';
+import { getShopTimezone, startOfDayShop, endOfDayShop } from '../utils/shopTime.js';
 
 const productLocks = new Map();
 let invoiceLock = Promise.resolve();
@@ -375,5 +376,70 @@ export async function createSale(userId, data, idempotencyKey) {
   }
 }
 
+/**
+ * List sales for the history screen, newest first.
+ *
+ * The date range is inclusive and uses calendar days in the shop timezone.
+ * `invoiceNo` is a partial, case-insensitive search.
+ *
+ * @param {object} query - { page?, limit?, from?, to?, invoiceNo? }
+ * @returns {Promise<{sales: object[], total: number, page: number, limit: number}>}
+ */
+export async function listSales(query = {}) {
+  const parsed = saleListQuerySchema.parse(query);
+  const page = Number(parsed.page);
+  const limit = Number(parsed.limit);
+  const where = {};
+
+  if (parsed.from || parsed.to) {
+    const timezone = await getShopTimezone(prisma);
+    where.createdAt = {};
+    if (parsed.from) where.createdAt.gte = startOfDayShop(parsed.from, timezone);
+    if (parsed.to) where.createdAt.lte = endOfDayShop(parsed.to, timezone);
+  }
+
+  if (parsed.invoiceNo) {
+    where.invoiceNo = { contains: parsed.invoiceNo };
+  }
+
+  const [total, sales] = await prisma.$transaction([
+    prisma.sale.count({ where }),
+    prisma.sale.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        customer: { select: { id: true, name: true, phone: true } },
+      },
+    }),
+  ]);
+
+  return { sales, total, page, limit };
+}
+
+/**
+ * Read one sale with its items and customer.
+ *
+ * `items` include `returnedQuantity`, so the return screen can show how many
+ * units are still returnable without a second query.
+ */
+export async function getSaleById(id) {
+  const sale = await prisma.sale.findUnique({
+    where: { id: Number(id) },
+    include: {
+      customer: { select: { id: true, name: true, phone: true } },
+      items: {
+        orderBy: { id: 'asc' },
+        include: {
+          product: { select: { id: true, name: true, sku: true, barcode: true } },
+        },
+      },
+    },
+  });
+  if (!sale) throw httpError(404, 'Sale not found');
+  return sale;
+}
+
 export { determineCashReceived };
-export default { createSale, allocateInvoiceSequence };
+export default { createSale, allocateInvoiceSequence, listSales, getSaleById };

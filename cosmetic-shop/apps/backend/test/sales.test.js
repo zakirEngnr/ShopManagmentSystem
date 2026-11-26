@@ -602,3 +602,91 @@ test('27 historical sale item unitPrice is unchanged when Product.sellPrice chan
   const sale = await prisma.sale.findUnique({ where: { id: res.body.sale.id } });
   assert.equal(Number(sale.total), 14, 'historical sale total must not change when sellPrice changes');
 });
+
+test('28 sales history lists newest first, includes the customer, and filters by date and invoice', async () => {
+  const customer = await prisma.customer.create({
+    data: { name: 'History Customer', phone: `0300-${Date.now()}` },
+  });
+  const product = await createProduct({ name: 'History Product', stock: 10, sku: `SALE-HISTORY-${Date.now()}` });
+
+  const first = await req('POST', '/api/sales', {
+    token: adminToken,
+    body: {
+      paymentMethod: 'KHATA',
+      customerId: customer.id,
+      items: [{ productId: product.id, quantity: 1, unitPrice: 10 }],
+    },
+  });
+  const second = await req('POST', '/api/sales', {
+    token: adminToken,
+    body: {
+      paymentMethod: 'KHATA',
+      customerId: customer.id,
+      items: [{ productId: product.id, quantity: 2, unitPrice: 10 }],
+    },
+  });
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+
+  const list = await req('GET', '/api/sales', { token: adminToken });
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.ok, true);
+  assert.ok(Array.isArray(list.body.sales));
+  assert.ok(Number.isInteger(list.body.total));
+  assert.equal(list.body.sales[0].id, second.body.sale.id, 'newest sale must come first');
+  assert.equal(list.body.sales[0].customer.name, 'History Customer');
+  assert.ok(list.body.total >= 2);
+
+  const byInvoice = await req('GET', '/api/sales', {
+    token: adminToken,
+    query: { invoiceNo: first.body.sale.invoiceNo },
+  });
+  assert.equal(byInvoice.status, 200, JSON.stringify(byInvoice.body));
+  assert.equal(byInvoice.body.total, 1);
+  assert.equal(byInvoice.body.sales[0].id, first.body.sale.id);
+
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Karachi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const byDate = await req('GET', '/api/sales', {
+    token: adminToken,
+    query: { from: today, to: today },
+  });
+  assert.equal(byDate.status, 200, JSON.stringify(byDate.body));
+  const ids = byDate.body.sales.map((sale) => sale.id);
+  assert.ok(ids.includes(first.body.sale.id));
+  assert.ok(ids.includes(second.body.sale.id));
+});
+
+test('29 sale detail returns items with returnedQuantity and rejects an unknown sale', async () => {
+  const product = await createProduct({ name: 'Detail Product', stock: 5, sku: `SALE-DETAIL-${Date.now()}` });
+  const created = await req('POST', '/api/sales', {
+    token: adminToken,
+    body: { paymentMethod: 'CASH', cashReceived: 20, items: [{ productId: product.id, quantity: 2, unitPrice: 10 }] },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+
+  const detail = await req('GET', `/api/sales/${created.body.sale.id}`, { token: adminToken });
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.sale.id, created.body.sale.id);
+  assert.equal(detail.body.sale.items.length, 1);
+  assert.equal(detail.body.sale.items[0].returnedQuantity, 0);
+  assert.equal(detail.body.sale.items[0].product.name, 'Detail Product');
+
+  const missing = await req('GET', '/api/sales/999999', { token: adminToken });
+  assert.equal(missing.status, 404);
+});
+
+test('30 sales history and detail require authentication and validate the query', async () => {
+  const noToken = await req('GET', '/api/sales');
+  assert.equal(noToken.status, 401);
+
+  const badDate = await req('GET', '/api/sales', {
+    token: adminToken,
+    query: { from: 'not-a-date' },
+  });
+  assert.equal(badDate.status, 400, JSON.stringify(badDate.body));
+});
