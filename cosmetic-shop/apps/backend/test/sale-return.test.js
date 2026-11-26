@@ -337,6 +337,11 @@ test('3b empty, zero, negative and fractional quantities are rejected', async ()
     body: { items: [{ saleItemId, quantity: 1, restock: true }] },
   });
   assert.equal(missingKey.status, 400, 'the Idempotency-Key header is required');
+  assert.equal(
+    missingKey.body.error.message,
+    'Idempotency-Key header is required',
+    'the missing-key error is the same required-key error the return endpoint gives',
+  );
 
   const notFound = await postReturn(sale.id, [
     { saleItemId: 999999, quantity: 1, restock: true },
@@ -753,10 +758,10 @@ test('9 two simultaneous returns of the last unit: exactly one succeeds', async 
 });
 
 /* ------------------------------------------------------------------ */
-/* 10. customer ledger running balance                                 */
+/* 10. customer ledger RETURN rows                                     */
 /* ------------------------------------------------------------------ */
 
-test('10 the customer ledger returns RETURN rows with a correct running balance', async () => {
+test('10 the customer ledger returns RETURN rows without a running balance', async () => {
   const customer = await createCustomer({ name: 'Ledger Return Customer' });
   const product = await createProduct({ name: 'Ledger Return Product', costPrice: 4, stock: 10 });
   const { sale, items } = await createCashSale({
@@ -783,25 +788,15 @@ test('10 the customer ledger returns RETURN rows with a correct running balance'
   const ledger = await req('GET', `/api/customers/${customer.id}/ledger`, { token: adminToken });
   assert.equal(ledger.status, 200);
   const rows = ledger.body.transactions;
-  assert.deepEqual(rows.map((row) => row.type), ['RETURN', 'PAYMENT', 'SALE']);
-
-  const effect = (row) =>
-    row.type === 'PAYMENT' || row.type === 'RETURN' ? -Number(row.amount) : Number(row.amount);
-  const expected = [
-    { type: 'RETURN', before: 5, after: -5 },
-    { type: 'PAYMENT', before: 20, after: 5 },
-    { type: 'SALE', before: 0, after: 20 },
-  ];
-  let balance = Number(current.balance);
-  for (let i = 0; i < rows.length; i += 1) {
-    const after = balance;
-    const before = after - effect(rows[i]);
-    assert.equal(rows[i].type, expected[i].type);
-    assert.equal(before, expected[i].before, `${rows[i].type} before`);
-    assert.equal(after, expected[i].after, `${rows[i].type} after`);
-    balance = before;
-  }
-  assert.equal(balance, 0, 'the running balance reaches zero before the sale');
+  assert.deepEqual(
+    rows.map((row) => [row.type, Number(row.amount)]),
+    [['RETURN', 10], ['PAYMENT', 15], ['SALE', 20]],
+  );
+  const returnRow = rows.find((row) => row.type === 'RETURN');
+  assert.equal(returnRow.saleId, sale.id);
+  assert.equal(Number(returnRow.customerId), customer.id);
+  assert.equal('balanceAfter' in returnRow, false, 'the ledger endpoint has no running balance');
+  assert.equal('runningBalance' in returnRow, false, 'the ledger endpoint has no running balance');
 });
 
 /* ------------------------------------------------------------------ */
@@ -1006,4 +1001,150 @@ test('17 a replayed KHATA return writes one RETURN ledger entry and one balance 
   assert.equal(Number(line.returnedQuantity), 1);
   const stock = await prisma.product.findUnique({ where: { id: product.id } });
   assert.equal(Number(stock.stock), 9);
+});
+
+test('S1 ten KHATA returns leave the balance exact in paisa with no float residue', async () => {
+  const { fromPaisa, toPaisa } = await import(backendUrl + 'src/utils/money.js');
+  const customer = await createCustomer({ name: 'Residue Customer' });
+  const product = await createProduct({ name: 'Residue Product', costPrice: 0, stock: 20 });
+  const amounts = [0.01, 0.07, 0.29, 0.01, 0.07, 0.29, 0.01, 0.07, 0.29, 0.01];
+  const returns = [];
+  let expectedPaisa = 0;
+
+  for (const amount of amounts) {
+    const { sale, items } = await createCashSale({
+      paymentMethod: 'KHATA',
+      customerId: customer.id,
+      items: [{ productId: product.id, quantity: 1, unitPrice: amount }],
+    });
+    assert.equal(Number(sale.total), amount);
+    returns.push({ sale, item: items[0], amount });
+    expectedPaisa += toPaisa(amount);
+  }
+
+  let balance = Number((await prisma.customer.findUnique({ where: { id: customer.id } })).balance);
+  assert.equal(toPaisa(balance), expectedPaisa, 'the initial balance is exact in paisa');
+  assert.equal(balance, fromPaisa(expectedPaisa));
+
+  for (const { sale, item, amount } of returns) {
+    const res = await postReturn(sale.id, [
+      { saleItemId: item.id, quantity: 1, restock: true },
+    ]);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    expectedPaisa -= toPaisa(amount);
+    balance = Number((await prisma.customer.findUnique({ where: { id: customer.id } })).balance);
+    assert.equal(toPaisa(balance), expectedPaisa, `balance in paisa after returning ${amount}`);
+    assert.equal(balance, fromPaisa(expectedPaisa), `stored Float after returning ${amount}`);
+  }
+
+  assert.equal(expectedPaisa, 0);
+  assert.equal(balance, fromPaisa(0), 'no 1e-13 residue is left on the stored Float');
+});
+
+test('S2 a KhataTransaction insert failure rolls back every return effect', async () => {
+  const customer = await createCustomer({ name: 'Atomic Ledger Customer' });
+  const product = await createProduct({ name: 'Atomic Ledger Product', costPrice: 4, stock: 10 });
+  const { sale, items } = await createCashSale({
+    paymentMethod: 'KHATA',
+    customerId: customer.id,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 10 }],
+  });
+
+  const snapshot = async () => ({
+    stock: (await prisma.product.findUnique({ where: { id: product.id } })).stock,
+    returnedQuantity: (await prisma.saleItem.findUnique({ where: { id: items[0].id } })).returnedQuantity,
+    recognizedAmount: Number((await prisma.sale.findUnique({ where: { id: sale.id } })).recognizedAmount),
+    balance: Number((await prisma.customer.findUnique({ where: { id: customer.id } })).balance),
+    ledgerRows: await prisma.khataTransaction.count({ where: { customerId: customer.id } }),
+    saleReturns: await prisma.saleReturn.count({ where: { saleId: sale.id } }),
+    saleReturnItems: await prisma.saleReturnItem.count({ where: { saleItemId: items[0].id } }),
+  });
+
+  const before = await snapshot();
+  await prisma.$executeRawUnsafe(
+    'CREATE TRIGGER "abort_khata_return" BEFORE INSERT ON "KhataTransaction" BEGIN SELECT RAISE(ABORT, \'forced khata failure\'); END;',
+  );
+  try {
+    const res = await postReturn(sale.id, [
+      { saleItemId: items[0].id, quantity: 2, restock: true },
+    ]);
+    assert.notEqual(res.status, 201, 'the forced failure must not report success');
+  } finally {
+    await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS "abort_khata_return"');
+  }
+
+  assert.deepEqual(await snapshot(), before, 'nothing may change when the ledger insert fails');
+});
+
+test('S5 return lists use the shop timezone and the per-sale list is exact', async () => {
+  await prisma.setting.upsert({
+    where: { key: 'timezone' },
+    create: { key: 'timezone', value: 'Asia/Karachi' },
+    update: { value: 'Asia/Karachi' },
+  });
+
+  const product = await createProduct({ name: 'Timezone Return Product', costPrice: 4, stock: 20 });
+  const first = await createCashSale({
+    paymentMethod: 'CASH',
+    cashReceived: 20,
+    items: [{ productId: product.id, quantity: 2, unitPrice: 10 }],
+  });
+  const second = await createCashSale({
+    paymentMethod: 'CASH',
+    cashReceived: 10,
+    items: [{ productId: product.id, quantity: 1, unitPrice: 10 }],
+  });
+
+  const firstReturn = await postReturn(first.sale.id, [
+    { saleItemId: first.items[0].id, quantity: 1, restock: true },
+  ]);
+  assert.equal(firstReturn.status, 201, JSON.stringify(firstReturn.body));
+  await prisma.saleReturn.update({
+    where: { id: firstReturn.body.saleReturn.id },
+    data: { createdAt: new Date('2026-11-21T19:00:00Z') },
+  });
+
+  const secondReturn = await postReturn(second.sale.id, [
+    { saleItemId: second.items[0].id, quantity: 1, restock: true },
+  ]);
+  assert.equal(secondReturn.status, 201, JSON.stringify(secondReturn.body));
+  await prisma.saleReturn.update({
+    where: { id: secondReturn.body.saleReturn.id },
+    data: { createdAt: new Date('2026-11-21T12:00:00Z') },
+  });
+
+  const nov21 = await req('GET', '/api/returns', {
+    token: adminToken,
+    query: { from: '2026-11-21', to: '2026-11-21' },
+  });
+  assert.equal(nov21.status, 200);
+  assert.equal(
+    nov21.body.returns.some((row) => row.id === firstReturn.body.saleReturn.id),
+    false,
+    '19:00Z is 2026-11-22 in Asia/Karachi',
+  );
+  assert.equal(
+    nov21.body.returns.some((row) => row.id === secondReturn.body.saleReturn.id),
+    true,
+    '12:00Z is 2026-11-21 in Asia/Karachi',
+  );
+
+  const nov22 = await req('GET', '/api/returns', {
+    token: adminToken,
+    query: { from: '2026-11-22', to: '2026-11-22' },
+  });
+  assert.equal(nov22.status, 200);
+  assert.equal(
+    nov22.body.returns.some((row) => row.id === firstReturn.body.saleReturn.id),
+    true,
+    '19:00Z is 2026-11-22 in Asia/Karachi',
+  );
+
+  const forFirst = await req('GET', `/api/sales/${first.sale.id}/returns`, { token: adminToken });
+  assert.equal(forFirst.status, 200);
+  assert.deepEqual(forFirst.body.returns.map((row) => row.id), [firstReturn.body.saleReturn.id]);
+
+  const forSecond = await req('GET', `/api/sales/${second.sale.id}/returns`, { token: adminToken });
+  assert.equal(forSecond.status, 200);
+  assert.deepEqual(forSecond.body.returns.map((row) => row.id), [secondReturn.body.saleReturn.id]);
 });
