@@ -18,7 +18,7 @@ import {
 const NAVIGATION = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/pos', label: 'Point of Sale', icon: ShoppingCart },
-  { to: '/sales', label: 'Sales history', icon: ReceiptText },
+  { to: '/sales', label: 'Sales & returns', icon: ReceiptText },
   { to: '/products', label: 'Products', icon: Package },
   { to: '/customers', label: 'People / Udhaar', icon: Users },
   { to: '/customers/outstanding', label: 'Outstanding Udhaar', icon: Wallet },
