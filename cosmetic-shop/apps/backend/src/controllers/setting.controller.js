@@ -20,8 +20,9 @@ export async function update(req, res, next) {
     if (!key) {
       return res.status(400).json({ ok: false, error: { message: 'Setting key is required' } });
     }
-    const value = String(req.body?.value ?? '').trim();
-    const stored = await settingService.setSetting(key, value);
+    // The value is passed through unchanged: "timezone" is a string, while
+    // "shopProfile" is a JSON object. The service validates it per key.
+    const stored = await settingService.setSetting(key, req.body?.value);
     res.json({ ok: true, key, value: stored });
   } catch (err) {
     next(err);

@@ -114,3 +114,110 @@ test('PUT /settings/timezone stores and GET reads back a valid timezone', async 
   assert.equal(getRes.status, 200);
   assert.equal(getRes.body.timezone, 'Europe/London');
 });
+/* ------------------------------------------------------------------ */
+/* Shop profile stored in the database                                 */
+/* ------------------------------------------------------------------ */
+
+const VALID_PROFILE = Object.freeze({
+  name: 'Eshal Cosmetics',
+  address: 'Main Road, Karachi',
+  phone: '0300-1234567',
+  footer: 'Thank you for shopping with us',
+  receiptWidth: '80mm',
+});
+
+function validProfile(overrides = {}) {
+  return { ...VALID_PROFILE, ...overrides };
+}
+
+test('GET /settings/shopProfile without token returns 401', async () => {
+  const res = await call('GET', '/api/settings/shopProfile');
+  assert.equal(res.status, 401);
+});
+
+test('PUT /settings/shopProfile without token returns 401', async () => {
+  const res = await call('PUT', '/api/settings/shopProfile', { body: { value: validProfile() } });
+  assert.equal(res.status, 401);
+});
+
+test('GET /settings/shopProfile returns the defaults when unset', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('GET', '/api/settings/shopProfile', { token });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.deepEqual(res.body.value, {
+    name: '',
+    address: '',
+    phone: '',
+    footer: 'Thank you for shopping with us',
+    receiptWidth: '80mm',
+  });
+});
+
+test('PUT /settings/shopProfile stores a valid profile and GET reads it back', async () => {
+  const { token } = await createUserAndToken();
+  const profile = validProfile({ name: 'Eshal Cosmetics & Jewellery', receiptWidth: 'a4' });
+  const putRes = await call('PUT', '/api/settings/shopProfile', {
+    token,
+    body: { value: profile },
+  });
+  assert.equal(putRes.status, 200, JSON.stringify(putRes.body));
+  assert.equal(putRes.body.ok, true);
+  assert.deepEqual(putRes.body.value, profile);
+
+  const getRes = await call('GET', '/api/settings/shopProfile', { token });
+  assert.equal(getRes.status, 200);
+  assert.deepEqual(getRes.body.value, profile);
+});
+
+test('PUT /settings/shopProfile rejects an over-long name with 400', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('PUT', '/api/settings/shopProfile', {
+    token,
+    body: { value: validProfile({ name: 'x'.repeat(81) }) },
+  });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.ok, false);
+});
+
+test('PUT /settings/shopProfile rejects an unknown field with 400', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('PUT', '/api/settings/shopProfile', {
+    token,
+    body: { value: { ...validProfile(), extra: 'not allowed' } },
+  });
+  assert.equal(res.status, 400);
+});
+
+test('PUT /settings/shopProfile rejects a wrong type with 400', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('PUT', '/api/settings/shopProfile', {
+    token,
+    body: { value: validProfile({ phone: 12345 }) },
+  });
+  assert.equal(res.status, 400);
+});
+
+test('PUT /settings/shopProfile rejects an invalid receipt width with 400', async () => {
+  const { token } = await createUserAndToken();
+  const res = await call('PUT', '/api/settings/shopProfile', {
+    token,
+    body: { value: validProfile({ receiptWidth: 'wide' }) },
+  });
+  assert.equal(res.status, 400);
+});
+
+test('the timezone keeps working after the shop profile is stored', async () => {
+  const { token } = await createUserAndToken();
+  const putTz = await call('PUT', '/api/settings/timezone', { token, body: { value: 'Asia/Dubai' } });
+  assert.equal(putTz.status, 200);
+
+  const getTz = await call('GET', '/api/settings/timezone', { token });
+  assert.equal(getTz.status, 200);
+  assert.equal(getTz.body.timezone, 'Asia/Dubai');
+
+  // The profile written by the previous test is untouched by the timezone write.
+  const getProfile = await call('GET', '/api/settings/shopProfile', { token });
+  assert.equal(getProfile.status, 200);
+  assert.equal(getProfile.body.value.name, 'Eshal Cosmetics & Jewellery');
+});
