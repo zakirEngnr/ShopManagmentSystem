@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Loader2,
+  Printer,
   RotateCcw,
   User,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import { useMoneyOperation } from '../hooks/useMoneyOperation.js';
 import { useInvalidate, useDataInvalidation } from '../hooks/useDataInvalidation.js';
 import { MONEY_OUTCOME } from '../utils/moneyOperation.js';
 import UnresolvedOperationNotice from '../components/UnresolvedOperationNotice.jsx';
+import ReturnSlipDialog from '../components/ReturnSlipDialog.jsx';
 
 const formatCurrency = (value) => {
   const numeric = Number(value);
@@ -69,6 +71,8 @@ export default function SaleDetail() {
   const [note, setNote] = useState('');
   const [submitError, setSubmitError] = useState(null);
   const [success, setSuccess] = useState(null);
+  // The return whose slip is on screen (null when the dialog is closed).
+  const [slip, setSlip] = useState(null);
 
   const returnOperation = useMoneyOperation({
     scope: `sale-return:${saleId}`,
@@ -251,6 +255,14 @@ export default function SaleDetail() {
             <p className="mt-1 text-xs text-[var(--app-muted)]">
               Discount {formatCurrency(sale.discount)}
             </p>
+            <button
+              type="button"
+              onClick={() => navigate(`/sales/${sale.id}/receipt`)}
+              data-testid="sale-detail-reprint"
+              className="receipt-no-print mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-3 py-1.5 text-xs font-bold text-[var(--app-text)] hover:border-indigo-400 hover:text-indigo-600"
+            >
+              <Printer className="h-3.5 w-3.5" /> Print receipt (reprint)
+            </button>
           </div>
         </div>
       </div>
@@ -295,6 +307,16 @@ export default function SaleDetail() {
                   View customer ledger
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() =>
+                  setSlip({ saleReturn: success.saleReturn, balance: success.balance ?? null })
+                }
+                data-testid="print-return-slip"
+                className="receipt-no-print mt-3 ml-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print return slip
+              </button>
             </div>
           </div>
         </div>
@@ -476,9 +498,19 @@ export default function SaleDetail() {
                     {formatDate(saleReturn.createdAt)} ·{' '}
                     {saleReturn.refundMethod === 'KHATA' ? 'Khata credit' : 'Cash refund'}
                   </p>
-                  <p className="text-sm font-bold tabular-nums text-[var(--app-text)]">
-                    {formatCurrency(saleReturn.total)}
-                  </p>
+                  <div className="flex items-center gap-3">
+                    <p className="text-sm font-bold tabular-nums text-[var(--app-text)]">
+                      {formatCurrency(saleReturn.total)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSlip({ saleReturn, balance: sale.customer?.balance ?? null })}
+                      data-testid={`sale-return-slip-${saleReturn.id}`}
+                      className="receipt-no-print inline-flex items-center gap-1 rounded-lg border border-[var(--app-border)] bg-white px-2 py-1 text-xs font-bold text-[var(--app-text)] hover:border-indigo-400 hover:text-indigo-600"
+                    >
+                      <Printer className="h-3 w-3" /> Return slip
+                    </button>
+                  </div>
                 </div>
                 <p className="mt-1 text-xs text-[var(--app-muted)]">
                   {saleReturn.items
@@ -492,6 +524,15 @@ export default function SaleDetail() {
           </ul>
         )}
       </div>
+
+      {slip && (
+        <ReturnSlipDialog
+          sale={sale}
+          saleReturn={slip.saleReturn}
+          balance={slip.balance}
+          onClose={() => setSlip(null)}
+        />
+      )}
     </div>
   );
 }

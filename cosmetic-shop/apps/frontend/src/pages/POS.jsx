@@ -18,6 +18,7 @@ import StatusMessage from '../components/StatusMessage.jsx';
 import CatalogueState from '../components/CatalogueState.jsx';
 import BarcodeLookupStatus from '../components/BarcodeLookupStatus.jsx';
 import SaleChangeAmount from '../components/SaleChangeAmount.jsx';
+import PosReceiptDialog from '../components/PosReceiptDialog.jsx';
 
 /**
  * Scope of the POS operation. The POS has exactly one active checkout, so a
@@ -94,6 +95,8 @@ export default function POS() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState(null);
   const [saleSuccess, setSaleSuccess] = useState(null);
+  // True while the receipt of the just-completed sale is on screen.
+  const [showReceipt, setShowReceipt] = useState(false);
 
   const debounceTimer = useRef(null);
   const productRequestId = useRef(0);
@@ -448,6 +451,7 @@ const cashChangePaisa =
           : null;
 
       setSaleSuccess({ ...sale, customer });
+      setShowReceipt(false);
       clearCart();
       invalidate(['customers', 'sales', 'khata', 'dashboard', 'reports']);
       // Refresh products after a confirmed successful sale so stock badges
@@ -1060,7 +1064,18 @@ const cashChangePaisa =
               </div>
               <SaleChangeAmount sale={saleSuccess} />
               <button
-                onClick={() => setSaleSuccess(null)}
+                type="button"
+                onClick={() => setShowReceipt(true)}
+                data-testid="pos-print-receipt"
+                className="w-full py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-500"
+              >
+                Print receipt
+              </button>
+              <button
+                onClick={() => {
+                  setSaleSuccess(null);
+                  setShowReceipt(false);
+                }}
                 className="w-full py-3 bg-[var(--app-panel-2)] rounded-xl font-bold hover:bg-[var(--app-panel)] border border-[var(--app-border)]"
               >
                 Next Person
@@ -1068,6 +1083,10 @@ const cashChangePaisa =
             </div>
           </div>
         </div>
+      )}
+
+      {showReceipt && saleSuccess && (
+        <PosReceiptDialog sale={saleSuccess} onClose={() => setShowReceipt(false)} />
       )}
     </div>
   );

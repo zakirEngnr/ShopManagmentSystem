@@ -428,7 +428,9 @@ export async function getSaleById(id) {
   const sale = await prisma.sale.findUnique({
     where: { id: Number(id) },
     include: {
-      customer: { select: { id: true, name: true, phone: true } },
+      // `balance` is the customer's current credit balance; the KHATA receipt
+      // prints it next to the customer name.
+      customer: { select: { id: true, name: true, phone: true, balance: true } },
       items: {
         orderBy: { id: 'asc' },
         include: {

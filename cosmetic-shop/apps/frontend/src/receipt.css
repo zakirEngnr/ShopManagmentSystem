@@ -1,0 +1,159 @@
+/* Printable receipt and return slip.
+ *
+ * Nothing in this file loads a font, an image or any other external resource:
+ * the receipt must print on a shop computer that is offline. The only colours
+ * are black on white, and the font is a system monospace stack.
+ */
+
+.receipt-print-area {
+  --receipt-font: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: var(--receipt-font);
+  background: #ffffff;
+  color: #000000;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 12px;
+  max-width: 100%;
+}
+
+.receipt-print-area .receipt-header {
+  text-align: center;
+  margin-bottom: 8px;
+}
+
+.receipt-print-area .receipt-shop-name {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0 0 2px;
+}
+
+.receipt-print-area .receipt-header p {
+  margin: 0;
+}
+
+.receipt-print-area .receipt-duplicate {
+  text-align: center;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  margin-bottom: 8px;
+  border: 1px dashed #000000;
+  padding: 2px 0;
+}
+
+.receipt-print-area .receipt-title {
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin: 8px 0;
+}
+
+.receipt-print-area .receipt-meta,
+.receipt-print-area .receipt-totals,
+.receipt-print-area .receipt-cash,
+.receipt-print-area .receipt-khata {
+  margin-top: 8px;
+}
+
+.receipt-print-area .receipt-meta > div,
+.receipt-print-area .receipt-totals > div,
+.receipt-print-area .receipt-cash > div,
+.receipt-print-area .receipt-khata > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.receipt-print-area .receipt-items {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+.receipt-print-area .receipt-items th,
+.receipt-print-area .receipt-items td {
+  text-align: left;
+  padding: 2px 0;
+  vertical-align: top;
+}
+
+.receipt-print-area .receipt-items th:nth-child(n + 2),
+.receipt-print-area .receipt-items td:nth-child(n + 2) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* A long item name wraps instead of running off the paper. */
+.receipt-print-area .receipt-item-name {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.receipt-print-area .receipt-total {
+  font-weight: 700;
+  border-top: 1px solid #000000;
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.receipt-print-area .receipt-footer {
+  text-align: center;
+  margin-top: 12px;
+}
+
+/* An 80 mm thermal roll is the default; an A4 sheet is the optional layout. */
+@page receipt-80 {
+  size: 80mm auto;
+  margin: 3mm;
+}
+
+@page receipt-a4 {
+  size: A4;
+  margin: 12mm;
+}
+
+.receipt-print-area[data-receipt-width="80mm"] {
+  page: receipt-80;
+  width: 72mm;
+}
+
+.receipt-print-area[data-receipt-width="a4"] {
+  page: receipt-a4;
+  width: 100%;
+}
+
+@media print {
+  /* Only the receipt prints: everything else is hidden. */
+  body * {
+    visibility: hidden;
+  }
+
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible;
+  }
+
+  .receipt-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .receipt-print-area[data-receipt-width="80mm"] {
+    width: 74mm;
+  }
+
+  .receipt-print-area[data-receipt-width="a4"] {
+    width: 186mm;
+  }
+
+  /* The Print buttons and anything marked as on-screen-only never print. */
+  .receipt-print-button,
+  .receipt-no-print {
+    display: none !important;
+  }
+}

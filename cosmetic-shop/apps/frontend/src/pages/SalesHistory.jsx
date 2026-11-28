@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Printer,
   ReceiptText,
   Search,
   User,
@@ -106,6 +107,12 @@ export default function SalesHistory() {
           </h1>
           <p className="mt-1 text-sm text-[var(--app-muted)]">
             Find a sale, inspect its items, and return items to the customer.
+          </p>
+          <p
+            className="mt-1 text-sm font-medium text-[var(--app-muted)]"
+            data-testid="sales-history-hint"
+          >
+            Open a sale to return items.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2.5 text-sm text-[var(--app-text-soft)]">
@@ -212,6 +219,14 @@ export default function SalesHistory() {
                   <p className="text-sm font-extrabold tabular-nums text-[var(--app-text)]">
                     {formatCurrency(sale.total)}
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/sales/${sale.id}/receipt`)}
+                    data-testid={`sales-history-reprint-${sale.id}`}
+                    className="receipt-no-print inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3 py-2 text-xs font-bold text-[var(--app-text)] hover:border-indigo-400 hover:text-indigo-600"
+                  >
+                    <Printer className="h-3 w-3" /> Print receipt (reprint)
+                  </button>
                   <button
                     type="button"
                     onClick={() => navigate(`/sales/${sale.id}`)}
