@@ -17,6 +17,7 @@ import {
   Store,
 } from 'lucide-react';
 import client from '../api/client';
+import { fetchShopProfile, saveShopProfile } from '../api/settings';
 
 const THEME_STORAGE_KEY = 'shop.settings';
 const PROFILE_STORAGE_KEY = 'shop.profile';
@@ -107,31 +108,60 @@ const EMPTY_PASSWORD_CHANGE = {
   confirmNewPassword: '',
 };
 
+// The shape of the shop profile stored in the database ("shopProfile").
+const DEFAULT_PROFILE = {
+  name: '',
+  address: '',
+  phone: '',
+  footer: 'Thank you for shopping with us',
+  receiptWidth: '80mm',
+};
+
 function getDefaultProfile() {
-  return {
-    shopName: '',
-    phone: '',
-    address: '',
-  };
+  return { ...DEFAULT_PROFILE };
 }
 
-function readProfile() {
-  if (typeof window === 'undefined') return getDefaultProfile();
+/** True when the profile has no shop identity filled in yet. */
+function isProfileEmpty(profile) {
+  if (!profile) return true;
+  return (
+    String(profile.name ?? '').trim() === '' &&
+    String(profile.address ?? '').trim() === '' &&
+    String(profile.phone ?? '').trim() === ''
+  );
+}
+
+/**
+ * Read the OLD profile that earlier versions kept only in localStorage.
+ *
+ * It is offered to the owner as an explicit import and is never applied
+ * silently. Returns null when the browser carries no usable profile.
+ */
+function readLegacyProfile() {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
 
   try {
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (!raw) return getDefaultProfile();
+    if (!raw) return null;
 
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return getDefaultProfile();
+    if (!parsed || typeof parsed !== 'object') return null;
 
-    return {
-      shopName: typeof parsed.shopName === 'string' ? parsed.shopName : '',
+    const legacy = {
+      // The old storage used `shopName`; the database profile calls it `name`.
+      name:
+        typeof parsed.shopName === 'string'
+          ? parsed.shopName
+          : typeof parsed.name === 'string'
+            ? parsed.name
+            : '',
       phone: typeof parsed.phone === 'string' ? parsed.phone : '',
       address: typeof parsed.address === 'string' ? parsed.address : '',
     };
+    if (!legacy.name && !legacy.phone && !legacy.address) return null;
+    return legacy;
   } catch {
-    return getDefaultProfile();
+    return null;
   }
 }
 
@@ -162,7 +192,10 @@ export default function Settings() {
   const [themePreference, setThemePreference] = useState(() => getStoredSettings().theme);
   const [themeSaved, setThemeSaved] = useState(false);
 
-  const [profile, setProfile] = useState(() => readProfile());
+  const [profile, setProfile] = useState(() => getDefaultProfile());
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [legacyProfile, setLegacyProfile] = useState(null);
   const [profileSuccess, setProfileSuccess] = useState('');
   const [profileError, setProfileError] = useState('');
 
@@ -196,6 +229,29 @@ export default function Settings() {
   const emailChangeTimerRef = useRef(null);
   const passwordChangeTimerRef = useRef(null);
   const timezoneTimerRef = useRef(null);
+
+  const loadProfile = async () => {
+    setProfileLoading(true);
+    setProfileError('');
+    try {
+      const stored = await fetchShopProfile();
+      const next = { ...DEFAULT_PROFILE, ...stored };
+      setProfile(next);
+      // The import is offered only while the database profile is still empty
+      // and this browser still carries the old profile.
+      setLegacyProfile(isProfileEmpty(next) ? readLegacyProfile() : null);
+    } catch (error) {
+      setProfileError(
+        error?.response?.data?.error?.message || error?.message || 'Could not load the shop profile.',
+      );
+    } finally {
+      setProfileLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadProfile();
+  }, []);
 
   useEffect(() => {
     setEmailChange({ ...EMPTY_EMAIL_CHANGE });
@@ -335,17 +391,60 @@ export default function Settings() {
 
   const latestBackup = backups.length > 0 ? backups[0] : null;
 
-  const handleProfileSave = () => {
+  const handleProfileSave = async () => {
+    if (profileSaving) return;
+
+    setProfileSaving(true);
+    setProfileError('');
+    setProfileSuccess('');
+
     try {
-      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      const stored = await saveShopProfile({
+        name: profile.name,
+        address: profile.address,
+        phone: profile.phone,
+        footer: profile.footer,
+        receiptWidth: profile.receiptWidth,
+      });
+      setProfile({ ...DEFAULT_PROFILE, ...stored });
+
+      // The database is now the source of truth. The old browser copy is
+      // removed so it is never read (or imported) again.
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(PROFILE_STORAGE_KEY);
+      } catch {
+        // Ignore storage failures: the database copy is authoritative.
+      }
+      setLegacyProfile(null);
+
       setProfileSuccess('Shop profile saved.');
-      setProfileError('');
       if (profileTimerRef.current) clearTimeout(profileTimerRef.current);
       profileTimerRef.current = setTimeout(() => setProfileSuccess(''), 3000);
-    } catch {
-      setProfileError('Could not save shop profile in this browser.');
+    } catch (error) {
+      setProfileError(
+        error?.response?.data?.error?.message || error?.message || 'Could not save the shop profile.',
+      );
       setProfileSuccess('');
+    } finally {
+      setProfileSaving(false);
     }
+  };
+
+  /**
+   * Copy the OLD localStorage profile into the form. This is an explicit,
+   * one-click action; the profile is saved only when the owner clicks Save.
+   */
+  const handleImportLegacyProfile = () => {
+    if (!legacyProfile) return;
+    setProfile((current) => ({
+      ...current,
+      name: legacyProfile.name || current.name,
+      phone: legacyProfile.phone || current.phone,
+      address: legacyProfile.address || current.address,
+    }));
+    setLegacyProfile(null);
+    setProfileSuccess('');
+    setProfileError('');
   };
 
   const handleThemeChange = (nextTheme) => {
@@ -726,12 +825,34 @@ export default function Settings() {
       </SettingCard>
 
       <SettingCard icon={Store} title="Shop profile" subtitle="Shown on receipts and invoices.">
-        <div className="grid gap-4 md:grid-cols-2">
+        {profileLoading ? (
+          <p className="text-sm text-[var(--app-muted)]">Loading shop profile...</p>
+        ) : (
+          <>
+            {legacyProfile && (
+              <div className="mb-4 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+                <span>
+                  A shop profile saved in this browser can be imported. Nothing is imported until you click.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleImportLegacyProfile}
+                  data-testid="shop-profile-import"
+                  className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                >
+                  Import from this browser
+                </button>
+              </div>
+            )}
+
+            <div className="grid gap-4 md:grid-cols-2">
           <div className="md:col-span-2 min-w-0">
             <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[var(--app-muted)]">Shop name</label>
             <input
-              value={profile.shopName}
-              onChange={(event) => setProfile((current) => ({ ...current, shopName: event.target.value }))}
+              value={profile.name}
+              onChange={(event) => setProfile((current) => ({ ...current, name: event.target.value }))}
+              maxLength={80}
+              data-testid="shop-profile-name"
               className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
               placeholder=""
             />
@@ -742,6 +863,8 @@ export default function Settings() {
             <input
               value={profile.phone}
               onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))}
+              maxLength={30}
+              data-testid="shop-profile-phone"
               className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
               placeholder=""
             />
@@ -753,8 +876,35 @@ export default function Settings() {
               rows={2}
               value={profile.address}
               onChange={(event) => setProfile((current) => ({ ...current, address: event.target.value }))}
+              maxLength={200}
+              data-testid="shop-profile-address"
               className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
               placeholder=""
+            />
+          </div>
+
+          <div className="md:col-span-2 min-w-0">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[var(--app-muted)]">Receipt layout</label>
+            <select
+              value={profile.receiptWidth}
+              onChange={(event) => setProfile((current) => ({ ...current, receiptWidth: event.target.value }))}
+              data-testid="shop-profile-receipt-width"
+              className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="80mm">80 mm thermal roll</option>
+              <option value="a4">A4 sheet</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2 min-w-0">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[var(--app-muted)]">Receipt footer</label>
+            <input
+              value={profile.footer}
+              onChange={(event) => setProfile((current) => ({ ...current, footer: event.target.value }))}
+              maxLength={120}
+              data-testid="shop-profile-footer"
+              className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-2)] text-sm text-[var(--app-text)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+              placeholder="Thank you for shopping with us"
             />
           </div>
         </div>
@@ -781,12 +931,16 @@ export default function Settings() {
           <button
             type="button"
             onClick={handleProfileSave}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500"
+            disabled={profileSaving}
+            data-testid="shop-profile-save"
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Save className="h-4 w-4" />
-            Save profile
+            {profileSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {profileSaving ? 'Saving...' : 'Save profile'}
           </button>
         </div>
+          </>
+        )}
       </SettingCard>
 
       <SettingCard icon={Shield} title="Account & Security" subtitle="Manage the owner's login credentials.">
