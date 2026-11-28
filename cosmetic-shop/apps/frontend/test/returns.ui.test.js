@@ -128,12 +128,23 @@ function baseSale() {
   };
 }
 
-function installBackend() {
+function cashSale() {
+  return {
+    ...baseSale(),
+    paymentMethod: 'CASH',
+    customerId: null,
+    customer: null,
+    cashReceived: 50,
+  };
+}
+
+function installBackend(sale = baseSale()) {
   const state = {
-    sale: baseSale(),
+    sale,
     returns: [],
     requests: [],
     failReturnOnce: false,
+    failReturn409Once: false,
     nextReturnId: 200,
     balance: 500,
   };
@@ -172,6 +183,10 @@ function installBackend() {
         state.failReturnOnce = false;
         throw networkError(config);
       }
+      if (state.failReturn409Once) {
+        state.failReturn409Once = false;
+        throw fail(config, 409, 'A return with this idempotency key already exists with a different payload');
+      }
 
       const items = body.items.map((item) => {
         const line = state.sale.items.find((candidate) => candidate.id === item.saleItemId);
@@ -180,11 +195,12 @@ function installBackend() {
         return { ...item, refundAmount, productId: line.productId };
       });
       const total = items.reduce((sum, item) => sum + item.refundAmount, 0);
+      const isKhataSale = state.sale.paymentMethod === 'KHATA';
       const saleReturn = {
         id: state.nextReturnId++,
         saleId: state.sale.id,
-        customerId: state.sale.customerId,
-        refundMethod: 'KHATA',
+        customerId: isKhataSale ? state.sale.customerId : null,
+        refundMethod: isKhataSale ? 'KHATA' : 'CASH',
         total,
         reason: body.reason,
         note: body.note,
@@ -192,8 +208,12 @@ function installBackend() {
         items,
       };
       state.returns = [saleReturn, ...state.returns];
-      state.balance = Math.round((state.balance - total) * 100) / 100;
-      return ok(config, { ok: true, saleReturn, items, balance: state.balance }, 201);
+      if (isKhataSale) state.balance = Math.round((state.balance - total) * 100) / 100;
+      return ok(
+        config,
+        { ok: true, saleReturn, items, balance: isKhataSale ? state.balance : null },
+        201,
+      );
     }
 
     throw fail(config, 404, `Route not found: ${method} ${url}`);
@@ -443,6 +463,62 @@ test('returns already made for the sale are listed on the detail screen', async 
   assert.match(text, /1 × Lipstick/);
   assert.match(text, /Damaged/);
   assert.match(text, /Cap broken/);
+
+  harness.unmount();
+});
+
+test('a 409 from the return endpoint is shown as a definitive error, not an ambiguous one', async () => {
+  const backend = installBackend();
+  backend.state.failReturn409Once = true;
+  const { harness } = mountDetail();
+  await harness.settle();
+
+  await setInput(harness, 'return-qty-101', 1);
+  await submitForm(harness);
+
+  const text = harness.text();
+  assert.match(text, /already exists with a different payload/);
+  assert.doesNotMatch(
+    text,
+    /may already have been saved/i,
+    'a 409 is a definitive answer: nothing was committed',
+  );
+  assert.equal(
+    harness.findByText('Retry the original request').length,
+    0,
+    'the ambiguous retry must not be offered',
+  );
+
+  // The form stays usable: the key was released, so a new submission is sent.
+  const submit = findTestId(harness, 'sale-return-submit');
+  assert.equal(submit.props.disabled, false, 'the form must stay usable after a 409');
+
+  await submitForm(harness);
+  const posts = backend.posts();
+  assert.equal(posts.length, 2, 'the second submission must be a new request');
+  assert.notEqual(posts[1].key, posts[0].key, 'a 409 releases the idempotency key');
+  assert.match(harness.text(), /Return recorded/);
+
+  harness.unmount();
+});
+
+test('a cash sale shows the cash refund wording and not the KHATA wording', async () => {
+  const backend = installBackend(cashSale());
+  const { harness } = mountDetail();
+  await harness.settle();
+
+  let text = harness.text().replace(/\s+/g, ' ');
+  assert.match(text, /Cash refund/);
+  assert.doesNotMatch(text, /Khata credit/, 'a cash sale must not be described as a credit');
+
+  await setInput(harness, 'return-qty-101', 1);
+  await submitForm(harness);
+
+  text = harness.text().replace(/\s+/g, ' ');
+  assert.match(text, /Return recorded/);
+  assert.match(text, /Refunded Rs\. 10 by cash\./);
+  assert.match(text, /No customer balance change for a cash sale\./);
+  assert.doesNotMatch(text, /Khata credit/);
 
   harness.unmount();
 });
