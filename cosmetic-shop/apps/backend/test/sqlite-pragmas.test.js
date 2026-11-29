@@ -33,12 +33,15 @@ after(async () => {
 
 test('foreign_keys is explicitly set to ON', async () => {
   const result = await prisma.$queryRaw`PRAGMA foreign_keys`;
-  assert.equal(result[0].foreign_keys, 1, 'foreign_keys must be ON');
+  // The adapter runs with intMode: 'bigint', so a PRAGMA integer arrives as a
+  // BigInt. Compare its numeric value (the pragma must still be ON).
+  assert.equal(Number(result[0].foreign_keys), 1, 'foreign_keys must be ON');
 });
 
 test('busy_timeout is explicitly set to 5000 ms', async () => {
   const result = await prisma.$queryRaw`PRAGMA busy_timeout`;
-  assert.equal(result[0].timeout, 5000, 'busy_timeout must be 5000 ms');
+  // See the intMode: 'bigint' note above.
+  assert.equal(Number(result[0].timeout), 5000, 'busy_timeout must be 5000 ms');
 });
 
 test('foreign keys are actually enforced', async () => {
