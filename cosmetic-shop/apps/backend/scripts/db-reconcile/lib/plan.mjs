@@ -221,7 +221,15 @@ export function buildPlan({ expected, expectedDdl, actual, comparison, chainSpec
       ...expTable.columns.filter((c) => actColNames.has(c.name)).map((c) => c.name),
       ...extraColumns.filter((c) => actColNames.has(c.name)).map((c) => c.name),
     ];
-    const requiredColumns = expTable.columns.map((c) => c.name);
+    // A missing column that step (5) adds with ALTER TABLE exists by the time
+    // this rebuild runs. Its existing values are the column default and the
+    // rebuilt table applies the same default, so it does not have to be in the
+    // copy list. Columns that CANNOT be added in place stay required: the
+    // rebuild must not silently drop a NOT NULL column that has no default.
+    const addableColumnNames = new Set(d.addable.map((m) => m.name));
+    const requiredColumns = expTable.columns
+      .map((c) => c.name)
+      .filter((name) => actColNames.has(name) || !addableColumnNames.has(name));
 
     const expectedIndexes = expectedDdl.indexes.get(name) ?? [];
     const extraIndexes = actTable.indexes.filter(

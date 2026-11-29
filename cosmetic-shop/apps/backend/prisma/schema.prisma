@@ -270,7 +270,10 @@ model ExpenseHistory {
   snapshot    String
   createdAt   DateTime @default(now())
 
-  expense     Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  // An ordinary expense "delete" is a soft delete (Expense.deletedAt); the
+  // audit rows must never be destroyed by a physical delete of the expense.
+  // RESTRICT makes the database refuse such a delete while history exists.
+  expense     Expense @relation(fields: [expenseId], references: [id], onDelete: Restrict)
 
   @@index([expenseId])
   @@index([createdAt])
@@ -303,7 +306,11 @@ model KhataTransaction {
   description String?
   idempotencyKey String?  @unique
   saleId      Int?
-  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  // The Khata ledger is financial history: a customer that owns ledger rows
+  // must not be deletable, and a customer delete must never cascade into the
+  // ledger. RESTRICT enforces that in the database itself; the customer
+  // service additionally answers 409 before it reaches the database.
+  customer    Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
   sale        Sale?    @relation(fields: [saleId], references: [id], onDelete: SetNull)
   paymentAllocations PaymentAllocation[]
   createdAt   DateTime @default(now())

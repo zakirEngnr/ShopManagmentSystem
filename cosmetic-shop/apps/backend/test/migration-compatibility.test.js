@@ -233,8 +233,11 @@ test('the effects of the two unrecorded migrations are completely present', asyn
 
   //   CONSTRAINT "ExpenseHistory_expenseId_fkey" FOREIGN KEY ("expenseId")
   //     REFERENCES "Expense" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+  // The protection migration 20261129120000_restrict_financial_history_deletes
+  // later changes ON DELETE to RESTRICT, so a physical delete of an expense
+  // can never destroy its audit rows.
   assert.deepEqual(foreignKeysOf(copy, 'ExpenseHistory'), [
-    { table: 'Expense', from: 'expenseId', to: 'id', onDelete: 'CASCADE', onUpdate: 'CASCADE' },
+    { table: 'Expense', from: 'expenseId', to: 'id', onDelete: 'RESTRICT', onUpdate: 'CASCADE' },
   ]);
 
   //   the three indexes of the migration
