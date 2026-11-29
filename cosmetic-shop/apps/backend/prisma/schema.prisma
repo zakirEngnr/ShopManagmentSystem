@@ -56,8 +56,8 @@ model Product {
   barcode      String?       @unique
   name         String
   type         String
-  costPrice    Float
-  sellPrice    Float
+  costPrice    BigInt
+  sellPrice    BigInt
   stock        Int           @default(0)
   lowStockAt   Int           @default(5)
   expiryDate   DateTime?
@@ -85,7 +85,7 @@ model Supplier {
   email     String?
   address   String?
   notes     String?
-  balance   Float               @default(0)
+  balance   BigInt               @default(0)
   purchases Purchase[]
   payments  SupplierPayment[]
   createdAt DateTime            @default(now())
@@ -97,8 +97,8 @@ model Supplier {
 model Purchase {
   id          Int                         @id @default(autoincrement())
   supplierId  Int
-  totalAmount Float
-  paidAmount  Float                       @default(0)
+  totalAmount BigInt
+  paidAmount  BigInt                       @default(0)
   status      String                      @default("UNPAID")
   idempotencyKey String?                 @unique
   supplier    Supplier                    @relation(fields: [supplierId], references: [id])
@@ -115,8 +115,8 @@ model PurchaseItem {
   purchaseId Int
   productId  Int
   quantity   Int
-  unitCost   Float
-  total      Float
+  unitCost   BigInt
+  total      BigInt
   purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   product    Product  @relation(fields: [productId], references: [id])
 
@@ -127,7 +127,7 @@ model PurchaseItem {
 model SupplierPayment {
   id          Int                       @id @default(autoincrement())
   supplierId  Int
-  amount      Float
+  amount      BigInt
   description String?
   idempotencyKey String?               @unique
   supplier    Supplier                  @relation(fields: [supplierId], references: [id])
@@ -142,7 +142,7 @@ model SupplierPaymentAllocation {
   id                Int             @id @default(autoincrement())
   supplierPaymentId Int
   purchaseId        Int
-  amount            Float
+  amount            BigInt
   supplierPayment   SupplierPayment @relation(fields: [supplierPaymentId], references: [id], onDelete: Cascade)
   purchase          Purchase        @relation(fields: [purchaseId], references: [id])
   createdAt         DateTime        @default(now())
@@ -155,11 +155,11 @@ model Sale {
   id              Int        @id @default(autoincrement())
   invoiceNo       String     @unique
   idempotencyKey  String?    @unique
-  subtotal        Float
-  discount        Float      @default(0)
-  total           Float
-  recognizedAmount Float     @default(0)
-  cashReceived Float?
+  subtotal        BigInt
+  discount        BigInt      @default(0)
+  total           BigInt
+  recognizedAmount BigInt     @default(0)
+  cashReceived BigInt?
   paymentMethod   String
   customerId      Int?
   customer        Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
@@ -178,9 +178,9 @@ model SaleItem {
   productId  Int?
   manualName String?
   quantity   Int
-  unitPrice  Float
-  unitCost   Float?
-  total      Float
+  unitPrice  BigInt
+  unitCost   BigInt?
+  total      BigInt
   // How many units of this line have already been refunded through sale
   // returns. Guarded by a conditional update so a line can never be returned
   // beyond the quantity sold minus already returned units.
@@ -206,7 +206,7 @@ model SaleReturn {
   // CASH/CARD/etc. non-credit sales are refunded in cash; KHATA sales reduce
   // the customer's balance through a RETURN ledger entry.
   refundMethod   String
-  total          Float
+  total          BigInt
   reason         String?
   note           String?
   idempotencyKey String?   @unique
@@ -226,8 +226,8 @@ model SaleReturnItem {
   productId     Int?
   product       Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
   quantity      Int
-  refundAmount  Float
-  unitCost      Float?    // snapshot of the sale item's unitCost at the time of the return
+  refundAmount  BigInt
+  unitCost      BigInt?    // snapshot of the sale item's unitCost at the time of the return
   restock       Boolean   // true: product stock increased; false: unsellable, no stock change
 
   @@index([saleItemId])
@@ -238,7 +238,7 @@ model StockAdjust {
   productId Int
   delta     Int
   reason    String
-  unitCost  Float?
+  unitCost  BigInt?
   product   Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
   createdAt DateTime @default(now())
 
@@ -251,7 +251,7 @@ model Expense {
   category    String
   expenseName String?   // Named expense head/payee (e.g. Lunch, Rent, Fazil)
   description String
-  amount      Float
+  amount      BigInt
   createdAt   DateTime @default(now())
   updatedAt   DateTime? @updatedAt
   deletedAt   DateTime?
@@ -286,7 +286,7 @@ model Customer {
   email        String?
   address      String?
   notes        String?
-  balance      Float              @default(0)
+  balance      BigInt              @default(0)
   type         String             @default("RETAIL")
   transactions KhataTransaction[]
   sales        Sale[]
@@ -302,7 +302,7 @@ model KhataTransaction {
   id          Int      @id @default(autoincrement())
   customerId  Int
   type        String
-  amount      Float
+  amount      BigInt
   description String?
   idempotencyKey String?  @unique
   saleId      Int?
@@ -323,7 +323,7 @@ model PaymentAllocation {
   id        Int @id @default(autoincrement())
   paymentId Int   // FK to KhataTransaction (type PAYMENT)
   saleId    Int   // FK to Sale being settled
-  amount    Float // Amount allocated from the payment to this sale
+  amount    BigInt // Amount allocated from the payment to this sale
   createdAt DateTime @default(now())
 
   payment KhataTransaction @relation(fields: [paymentId], references: [id], onDelete: Cascade)
