@@ -25,27 +25,16 @@ import { z } from 'zod';
 /**
  * Convert rupees to integer paisa.
  *
- * LEGACY rupee-float helper. It also accepts a BigInt because the adapter now
- * runs with intMode: 'bigint': raw SQL integer results (an empty
- * COALESCE(SUM(...), 0), a COUNT(*), ...) arrive as BigInt even though the
- * columns still hold RUPEES. This is a TEMPORARY compatibility shim for the
- * rupee-era services. It MUST NOT be used on a future BigInt *paisa* value —
- * that would multiply paisa by 100. New code uses parseRupeesToPaisa / the
- * *Paisa helpers.
+ * LEGACY rupee-float helper, Number-only. Raw SQL aggregates that can arrive
+ * as BigInt under the libSQL adapter are normalized to rupee Numbers at the
+ * report boundary (report.service.js `rawRupeeAggregateToNumber`) before they
+ * reach this helper.
  */
 export function toPaisa(rupees) {
-  let numeric = rupees;
-  if (typeof rupees === 'bigint') {
-    const asNumber = Number(rupees);
-    if (!Number.isSafeInteger(asNumber)) {
-      throw new Error('toPaisa: BigInt value is too large for the legacy rupee helper');
-    }
-    numeric = asNumber;
-  }
-  if (!Number.isFinite(numeric)) {
+  if (!Number.isFinite(rupees)) {
     throw new Error('toPaisa: value must be a finite number');
   }
-  return Math.round(numeric * 100);
+  return Math.round(rupees * 100);
 }
 
 /** Convert integer paisa to rupees. */

@@ -8,6 +8,46 @@ function toMoney(value) {
   return fromPaisa(toPaisa(value || 0));
 }
 
+/**
+ * Normalize a RAW SQL monetary aggregate that is known to represent RUPEES.
+ *
+ * The libSQL adapter runs with intMode: 'bigint', so an aggregate that SQLite
+ * computes as an INTEGER (for example an empty `COALESCE(SUM(...), 0)`) arrives
+ * as a BigInt, while a populated REAL sum arrives as a Number. This helper is
+ * the single, explicit rupee boundary for those raw results.
+ *
+ * CONTRACT: pass ONLY a raw SQL aggregate of a monetary column whose unit is
+ * RUPEES. Never pass a paisa value, a COUNT, an ID or a quantity here — those
+ * have different units and would be misread as rupees.
+ *
+ * - null / undefined -> 0 (the report's historical empty aggregate is zero)
+ * - finite Number -> returned unchanged
+ * - BigInt -> Number, only when it is a safe integer; otherwise throws
+ * - any other type -> throws
+ *
+ * @param {number|bigint|null|undefined} value
+ * @returns {number} the aggregate as a rupee Number
+ */
+export function rawRupeeAggregateToNumber(value) {
+  if (value === null || value === undefined) return 0;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error('rawRupeeAggregateToNumber: aggregate must be a finite number');
+    }
+    return value;
+  }
+  if (typeof value === 'bigint') {
+    const asNumber = Number(value);
+    if (!Number.isSafeInteger(asNumber)) {
+      throw new Error(
+        'rawRupeeAggregateToNumber: BigInt aggregate cannot be represented as a safe integer',
+      );
+    }
+    return asNumber;
+  }
+  throw new Error('rawRupeeAggregateToNumber: unsupported aggregate value');
+}
+
 // These now use the shop timezone. The function signatures are unchanged
 // (they take a date string), but the boundaries are computed in shop time.
 async function getShopTz() {
@@ -103,10 +143,13 @@ async function aggregateSales(gte, lte) {
     gte, lte, // for the main query (sale date range)
   );
   const row = rows[0];
-  const revenuePaisa = toPaisa(row?.revenue ?? 0);
-  const discountPaisa = toPaisa(row?.discount ?? 0);
-  const collectedPaisa = toPaisa(row?.collected ?? 0);
-  const outstandingPaisa = toPaisa(row?.outstanding ?? 0);
+  // These four columns are raw SQL aggregates of RUPEES columns; normalize a
+  // possible adapter BigInt result at this monetary boundary before the legacy
+  // rupee helpers see it.
+  const revenuePaisa = toPaisa(rawRupeeAggregateToNumber(row?.revenue));
+  const discountPaisa = toPaisa(rawRupeeAggregateToNumber(row?.discount));
+  const collectedPaisa = toPaisa(rawRupeeAggregateToNumber(row?.collected));
+  const outstandingPaisa = toPaisa(rawRupeeAggregateToNumber(row?.outstanding));
   return {
     salesCount: Number(row?.salesCount ?? 0),
     revenue: fromPaisa(revenuePaisa),
@@ -265,7 +308,9 @@ async function aggregateStockLosses(gte, lte) {
   );
   const row = rows[0];
   return {
-    stockLosses: toMoney(row?.stockLosses ?? 0),
+    // A raw aggregate of RUPEES (ABS(delta) * unitCost); normalize BigInt here.
+    stockLosses: toMoney(rawRupeeAggregateToNumber(row?.stockLosses)),
+    // A COUNT, not money: Number() only, never the monetary helper.
     stockLossUnknownCount: Number(row?.stockLossUnknownCount ?? 0),
   };
 }
@@ -530,4 +575,5 @@ export default {
   getTopProducts,
   getLowStockProducts,
   getExpiringSoonProducts,
+  rawRupeeAggregateToNumber,
 };
