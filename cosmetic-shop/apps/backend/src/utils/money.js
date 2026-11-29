@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  MAX_MONEY_RUPEES,
+  MAX_MONEY_PAISA,
+  PAISA_PER_RUPEE,
+  MoneyValidationError,
+  assertIndividualPaisa,
+  isIndividualPaisa,
+} from './financialPolicy.js';
 
 /**
  * Money utilities.
@@ -114,33 +122,10 @@ export function round2(value) {
 /* BIGINT paisa foundation (the future authoritative representation)   */
 /* ------------------------------------------------------------------ */
 
-/**
- * Rs 10,000,000,000,000 — the approved maximum for ONE money value, a
- * calculated transaction total and a running balance.
- *
- * It is a Number because it is also used in validation messages and because
- * 10^13 is exactly representable. It is below Number.MAX_SAFE_INTEGER.
- */
-export const MAX_MONEY_RUPEES = 10_000_000_000_000;
-
-/** 1,000,000,000,000,000 paisa — the approved maximum in paisa. */
-export const MAX_MONEY_PAISA = 1_000_000_000_000_000n;
-
-/** 1 rupee = 100 paisa. */
-export const PAISA_PER_RUPEE = 100n;
-
-/**
- * A clear, typed validation error for money parsing/arithmetic.
- * `code` is 'INVALID_MONEY' for malformed input and 'MONEY_OUT_OF_RANGE' for
- * a value (input or result) outside the approved maximum.
- */
-export class MoneyValidationError extends Error {
-  constructor(message, code = 'INVALID_MONEY') {
-    super(message);
-    this.name = 'MoneyValidationError';
-    this.code = code;
-  }
-}
+// Money limits and the validation error are defined ONCE in financialPolicy.js
+// and re-exported here so existing imports (`import { MAX_MONEY_PAISA } from
+// './money.js'`) keep working without duplicating the constants.
+export { MAX_MONEY_RUPEES, MAX_MONEY_PAISA, PAISA_PER_RUPEE, MoneyValidationError };
 
 const DECIMAL_MONEY_RE = /^(-?)(\d+)(?:\.(\d+))?$/;
 
@@ -166,24 +151,12 @@ function moneyText(value) {
  * Returns the value unchanged.
  */
 export function assertMoneyPaisa(value) {
-  if (typeof value !== 'bigint') {
-    throw new MoneyValidationError('Money paisa must be a BigInt');
-  }
-  const absolute = value < 0n ? -value : value;
-  if (absolute > MAX_MONEY_PAISA) {
-    throw new MoneyValidationError(
-      `Money amount exceeds the approved maximum of Rs ${MAX_MONEY_RUPEES}`,
-      'MONEY_OUT_OF_RANGE',
-    );
-  }
-  return value;
+  return assertIndividualPaisa(value);
 }
 
 /** True when `value` is a BigInt paisa amount inside the approved range. */
 export function isMoneyPaisa(value) {
-  if (typeof value !== 'bigint') return false;
-  const absolute = value < 0n ? -value : value;
-  return absolute <= MAX_MONEY_PAISA;
+  return isIndividualPaisa(value);
 }
 
 /**

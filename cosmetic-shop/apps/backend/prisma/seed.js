@@ -1,12 +1,10 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
 import bcrypt from 'bcryptjs';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL not set');
-const adapter = new PrismaLibSql({ url: databaseUrl });
-const prisma = new PrismaClient({ adapter });
+const prisma = createPrismaClient(databaseUrl);
 
 function requireEnv(name) {
   const v = process.env[name];

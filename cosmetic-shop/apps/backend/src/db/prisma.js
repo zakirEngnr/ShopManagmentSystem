@@ -1,19 +1,12 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from './prismaClientFactory.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 const globalForPrisma = globalThis;
 
 function buildClient(url) {
-  // intMode: 'bigint' is required for the integer-paisa (Prisma BigInt) money
-  // model: the libSQL default is 'number', which throws a RangeError when it
-  // reads an INTEGER beyond Number.MAX_SAFE_INTEGER. Ordinary Int/Float fields
-  // are unaffected (the adapter knows the declared column type; INTEGER stays
-  // a JS number, BIGINT becomes a JS bigint).
-  const adapter = new PrismaLibSql({ url, intMode: 'bigint' });
-  return new PrismaClient({
-    adapter,
+  // The adapter configuration (intMode: 'bigint') lives in prismaClientFactory.js.
+  return createPrismaClient(url, {
     log: isProd ? ['error'] : ['error', 'warn'],
   });
 }

@@ -1,7 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
-const adapter = new PrismaLibSql({ url: 'file:./shop.db' });
-const prisma = new PrismaClient({ adapter });
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+const prisma = createPrismaClient('file:./shop.db');
 
 const expenses = await prisma.expense.findMany({ orderBy: { id: 'asc' } });
 console.log('--- ALL EXPENSES ---');

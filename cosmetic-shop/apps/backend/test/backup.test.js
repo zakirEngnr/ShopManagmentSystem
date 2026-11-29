@@ -208,10 +208,8 @@ test('restore round-trip via scripts/restore-backup.mjs', async () => {
   );
 
   // Re-open a fresh Prisma client against the restored DB.
-  const { PrismaClient } = await import('@prisma/client');
-  const { PrismaLibSql } = await import('@prisma/adapter-libsql');
-  const adapter = new PrismaLibSql({ url: dbUrl });
-  const restored = new PrismaClient({ adapter });
+  const { createPrismaClient } = await import('../src/db/prismaClientFactory.js');
+  const restored = createPrismaClient(dbUrl);
   try {
     const emails = (await restored.user.findMany({ select: { email: true } })).map((u) => u.email).sort();
     assert.deepEqual(emails, beforeEmails, 'restore should bring back the original rows');

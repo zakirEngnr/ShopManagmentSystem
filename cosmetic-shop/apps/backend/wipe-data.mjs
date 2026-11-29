@@ -1,5 +1,4 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from './src/db/prismaClientFactory.js';
 
 import {
   loadEnv,
@@ -78,8 +77,7 @@ async function main() {
     process.exit(1);
   }
 
-  const adapter = new PrismaLibSql({ url: `file:${targetPath}` });
-  const prisma = new PrismaClient({ adapter });
+  const prisma = createPrismaClient(`file:${targetPath}`);
 
   try {
     console.log(`Target database: ${targetPath}`);

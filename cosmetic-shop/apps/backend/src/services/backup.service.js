@@ -23,8 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from '../db/prismaClientFactory.js';
 
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
@@ -80,8 +79,7 @@ function escapeSqlString(value) {
 }
 
 function prismaForFile(fileUrl) {
-  const adapter = new PrismaLibSql({ url: fileUrl });
-  return new PrismaClient({ adapter });
+  return createPrismaClient(fileUrl);
 }
 
 /** The database path of the application. */

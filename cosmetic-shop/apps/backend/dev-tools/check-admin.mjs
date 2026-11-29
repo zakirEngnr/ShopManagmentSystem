@@ -1,7 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
-const adapter = new PrismaLibSql({ url: 'file:./shop.db' });
-const prisma = new PrismaClient({ adapter });
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+const prisma = createPrismaClient('file:./shop.db');
 
 const users = await prisma.user.findMany();
 console.log('Users in DB:', users.length);

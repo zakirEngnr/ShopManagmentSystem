@@ -1,5 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-const p = new PrismaClient();
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+const p = createPrismaClient('file:./shop.db');
 async function main() {
   // List all products first
   const products = await p.product.findMany();

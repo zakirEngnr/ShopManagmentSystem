@@ -13,8 +13,8 @@
 //     recorded in _prisma_migrations?
 import fs from 'node:fs';
 import path from 'node:path';
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from '../db/prismaClientFactory.js';
+import { MONETARY_COLUMNS } from './financialPolicy.js';
 
 import { BACKEND_ROOT } from './databasePath.js';
 
@@ -68,10 +68,119 @@ export function readSchemaRequirements(schemaPath = SCHEMA_PATH) {
   return parsePrismaSchema(fs.readFileSync(schemaPath, 'utf8'));
 }
 
-/** A Prisma client bound to one database file. */
+/** A Prisma client bound to one database file (shared factory, intMode bigint). */
 export function clientForFile(filePath) {
-  const adapter = new PrismaLibSql({ url: `file:${filePath}` });
-  return new PrismaClient({ adapter });
+  return createPrismaClient(`file:${filePath}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Monetary unit / schema state (design only; no writes, no startup    */
+/* guard in this task)                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Setting key that a FUTURE migration will use to mark the money unit. */
+export const UNIT_MARKER_KEY = 'money.unit';
+export const UNIT_MARKER_PAISA = 'PAISA';
+export const UNIT_MARKER_RUPEES = 'RUPEES';
+
+export const MONETARY_STATE = Object.freeze({
+  LEGACY_RUPEES: 'LEGACY_RUPEES',
+  PAISA_INTEGER: 'PAISA_INTEGER',
+  INVALID_OR_MIXED: 'INVALID_OR_MIXED',
+});
+
+/** Documented future startup behaviour for each state (not wired in yet). */
+export const STARTUP_BEHAVIOR = Object.freeze({
+  LEGACY_RUPEES: 'start normally with rupee arithmetic; the paisa services are inactive',
+  PAISA_INTEGER: 'start with integer-paisa arithmetic',
+  INVALID_OR_MIXED: 'refuse to start; require operator repair/restore; never auto-convert',
+});
+
+function normalizeDeclaredType(type) {
+  const value = String(type ?? '').trim().toUpperCase();
+  if (value === 'REAL') return 'REAL';
+  if (value === 'BIGINT' || value === 'INTEGER' || value === 'INT') return 'INTEGER';
+  return value; // anything else is unexpected for a monetary column
+}
+
+function normalizeMarker(marker) {
+  if (marker === null || marker === undefined) return null;
+  const value = String(marker).trim().toUpperCase();
+  return value === '' ? null : value;
+}
+
+/**
+ * Classify the monetary schema/unit state from already-read facts.
+ * Pure function: no I/O.
+ *
+ * @param {{columns: Array<{table:string,column:string,present?:boolean,declaredType:string|null}>, unitMarker?: string|null}} input
+ * @returns {{state: string, reasons: string[], unitMarker: string|null}}
+ */
+export function classifyMonetaryState({ columns, unitMarker } = {}) {
+  const list = Array.isArray(columns) ? columns : [];
+  const marker = normalizeMarker(unitMarker);
+  const reasons = [];
+
+  if (list.length !== MONETARY_COLUMNS.length) {
+    reasons.push(`expected ${MONETARY_COLUMNS.length} monetary columns, received ${list.length}`);
+  }
+  const missing = list.filter((c) => c.present === false || c.declaredType === null || c.declaredType === undefined);
+  if (missing.length > 0) {
+    reasons.push(`missing monetary column(s): ${missing.map((c) => `${c.table}.${c.column}`).join(', ')}`);
+  }
+  const types = list.map((c) => normalizeDeclaredType(c.declaredType));
+  const realCount = types.filter((t) => t === 'REAL').length;
+  const integerCount = types.filter((t) => t === 'INTEGER').length;
+  const unexpected = [...new Set(types.filter((t) => t !== 'REAL' && t !== 'INTEGER'))];
+  if (unexpected.length > 0) reasons.push(`unexpected monetary column type(s): ${unexpected.join(', ')}`);
+  const markerInvalid = marker !== null && marker !== UNIT_MARKER_PAISA && marker !== UNIT_MARKER_RUPEES;
+  if (markerInvalid) reasons.push(`unknown unit marker: ${unitMarker}`);
+  if (realCount > 0 && integerCount > 0) reasons.push('mixed REAL and INTEGER monetary columns');
+
+  const invalid = () => ({ state: MONETARY_STATE.INVALID_OR_MIXED, reasons, unitMarker: marker });
+
+  if (reasons.length > 0) return invalid();
+
+  if (list.length > 0 && realCount === list.length) {
+    if (marker === UNIT_MARKER_PAISA) {
+      reasons.push('PAISA unit marker present but monetary columns are REAL');
+      return invalid();
+    }
+    return { state: MONETARY_STATE.LEGACY_RUPEES, reasons: [], unitMarker: marker };
+  }
+  if (list.length > 0 && integerCount === list.length) {
+    if (marker === UNIT_MARKER_PAISA) return { state: MONETARY_STATE.PAISA_INTEGER, reasons: [], unitMarker: marker };
+    reasons.push('monetary columns are INTEGER but the PAISA unit marker is missing');
+    return invalid();
+  }
+  reasons.push('no monetary columns to classify');
+  return invalid();
+}
+
+/**
+ * Read the monetary state of a database file (read-only). Never writes a
+ * marker and never converts data.
+ */
+export async function readMonetaryState(dbFile) {
+  const facts = await readDatabaseFacts(dbFile);
+  const columns = MONETARY_COLUMNS.map((spec) => {
+    const table = facts.tables.find((candidate) => candidate.name === spec.table);
+    const column = table ? table.columns.find((candidate) => candidate.name === spec.column) : undefined;
+    return { table: spec.table, column: spec.column, present: Boolean(column), declaredType: column ? column.type : null };
+  });
+  let unitMarker = null;
+  const prisma = clientForFile(dbFile);
+  try {
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT "value" FROM "Setting" WHERE "key" = '${UNIT_MARKER_KEY}' LIMIT 1`,
+    );
+    unitMarker = rows.length > 0 ? rows[0].value : null;
+  } catch {
+    unitMarker = null;
+  } finally {
+    try { await prisma.$disconnect(); } catch { /* already gone */ }
+  }
+  return { ...classifyMonetaryState({ columns, unitMarker }), columns, unitMarker, dbFile };
 }
 
 /**
@@ -214,4 +323,11 @@ export default {
   compareWithSchema,
   compareMigrationHistory,
   inspectDatabaseCompatibility,
+  UNIT_MARKER_KEY,
+  UNIT_MARKER_PAISA,
+  UNIT_MARKER_RUPEES,
+  MONETARY_STATE,
+  STARTUP_BEHAVIOR,
+  classifyMonetaryState,
+  readMonetaryState,
 };

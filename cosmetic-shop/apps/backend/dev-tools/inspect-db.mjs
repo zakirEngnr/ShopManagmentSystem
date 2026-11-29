@@ -1,8 +1,6 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaLibSql } from '@prisma/adapter-libsql';
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
 
-const adapter = new PrismaLibSql({ url: 'file:./shop.db' });
-const prisma = new PrismaClient({ adapter });
+const prisma = createPrismaClient('file:./shop.db');
 
 console.log('Users:', await prisma.user.count());
 console.log('Products:', await prisma.product.count());

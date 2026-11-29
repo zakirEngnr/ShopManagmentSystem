@@ -262,6 +262,8 @@ describe('the test suite itself', () => {
         'imports validation schemas only; no Prisma client is created',
       'product-type-validation.test.js':
         'imports product validation schemas only; no Prisma client is created',
+      'financial-policy.test.js':
+        'imports the pure financial policy and money helpers only; no Prisma client is created',
     };
     const testDir = path.join(BACKEND_ROOT, 'test');
     const files = fs.readdirSync(testDir).filter((f) => f.endsWith('.test.js'));
