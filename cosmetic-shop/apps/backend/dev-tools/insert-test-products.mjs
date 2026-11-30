@@ -1,9 +1,50 @@
+// DEV TOOL — disposable test-data writer. Creates a test category and products.
+//   node dev-tools/insert-test-products.mjs --db <file> --confirm INSERT-TEST-PRODUCTS
+// Explicit target required (no `file:./shop.db` fallback); refuses production and
+// the protected shop.db unless allowed; requires confirmation; prints the
+// resolved target; uses the unified Prisma factory.
 import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+import {
+  loadEnv,
+  parseCommonArgs,
+  resolveTargetPath,
+  assertSafeTarget,
+  hasConfirmation,
+} from '../scripts/lib/maintenance-safety.mjs';
 
-const prisma = createPrismaClient('file:./shop.db');
+loadEnv();
+
+const ACCEPTED = ['INSERT-TEST-PRODUCTS', 'INSERT_TEST_PRODUCTS', 'YES', 'I-UNDERSTAND', 'I_UNDERSTAND'];
+
+const opts = parseCommonArgs(process.argv.slice(2));
+if (opts.help) {
+  console.log('Usage: node dev-tools/insert-test-products.mjs --db <file> --confirm INSERT-TEST-PRODUCTS [--dry-run] [--allow-real-shop] [--allow-production]');
+  process.exit(0);
+}
+
+let targetPath;
+try {
+  targetPath = resolveTargetPath(opts.db);
+  assertSafeTarget(targetPath, {
+    allowProduction: opts.allowProduction,
+    allowRealShop: opts.allowRealShop,
+    nodeEnv: process.env.NODE_ENV,
+  });
+} catch (err) {
+  console.error(`error: ${err.message}`);
+  process.exit(1);
+}
+
+if (!opts.dryRun && !hasConfirmation(opts, ACCEPTED)) {
+  console.error('error: test-data write requires explicit confirmation.\nPass --confirm INSERT-TEST-PRODUCTS (or --yes / --force).');
+  process.exit(1);
+}
+
+console.log(`Target database: ${targetPath}`);
+const prisma = createPrismaClient(`file:${targetPath}`);
 
 async function main() {
-  console.log('Seeding test products into: file:./shop.db');
+  console.log('Seeding test products into the resolved target.');
 
   let category = await prisma.category.findFirst({ where: { name: 'Test Cosmetics' } });
   if (!category) {

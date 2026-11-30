@@ -7,35 +7,15 @@ import {
   assertSafeTarget,
   hasConfirmation,
 } from './scripts/lib/maintenance-safety.mjs';
+import {
+  wipeShopData,
+  WIPE_TABLES,
+  PRESERVED_SETTING_KEYS,
+} from './scripts/lib/wipe-shop-data.mjs';
 
 loadEnv();
 
 const ACCEPTED = ['WIPE', 'WIPE-DATA', 'WIPE_DATA', 'YES', 'I-UNDERSTAND', 'I_UNDERSTAND'];
-
-// Children before parents: deleting a row that other rows still reference would
-// raise a foreign-key error. Every table below is wiped inside a single
-// transaction, so a failure rolls the whole wipe back instead of leaving a
-// partially deleted shop.
-const TABLES = [
-  ['PaymentAllocations', 'paymentAllocation'],
-  ['KhataTransactions', 'khataTransaction'],
-  ['ExpenseHistory', 'expenseHistory'],
-  ['SaleItems', 'saleItem'],
-  ['Sales', 'sale'],
-  ['StockAdjusts', 'stockAdjust'],
-  ['PurchaseItems', 'purchaseItem'],
-  ['SupplierPaymentAllocations', 'supplierPaymentAllocation'],
-  ['SupplierPayments', 'supplierPayment'],
-  ['Purchases', 'purchase'],
-  ['Suppliers', 'supplier'],
-  ['Products', 'product'],
-  ['Brands', 'brand'],
-  ['Categories', 'category'],
-  ['Customers', 'customer'],
-  ['Expenses', 'expense'],
-  ['Settings', 'setting'],
-  ['Counters', 'counter'],
-];
 
 function usage() {
   return `
@@ -50,7 +30,8 @@ Options:
   --allow-real-shop      allow operating on the protected shop.db
   --help                 show this help
 
-The admin/user table is never touched.
+The admin/user table is never touched. The monetary unit marker
+(Setting.money.unit) is schema-level state and is preserved.
 `;
 }
 
@@ -81,29 +62,25 @@ async function main() {
 
   try {
     console.log(`Target database: ${targetPath}`);
-    console.log('Wiping all data except admin user...\n');
+    console.log('Wiping all data except the admin user and the monetary unit marker...\n');
 
     if (opts.dryRun) {
       console.log('Dry run - no changes made. Current row counts:');
-      for (const [label, model] of TABLES) {
+      for (const [label, model] of WIPE_TABLES) {
         console.log(`  ${label}:`, await prisma[model].count());
       }
       console.log('  Users preserved:', await prisma.user.count());
+      console.log('  Settings preserved:', PRESERVED_SETTING_KEYS.join(', '));
       await prisma.$disconnect();
       process.exit(0);
     }
 
-    const deleted = await prisma.$transaction(async (tx) => {
-      const counts = {};
-      for (const [label, model] of TABLES) {
-        counts[label] = (await tx[model].deleteMany()).count;
-      }
-      return counts;
-    });
+    const deleted = await wipeShopData(prisma);
 
     console.log('');
     console.log('✓ Wipe complete:');
-    for (const [label] of TABLES) console.log(`  ${label} deleted:`, deleted[label]);
+    for (const [label] of WIPE_TABLES) console.log(`  ${label} deleted:`, deleted[label]);
+    console.log(`  Settings preserved: ${PRESERVED_SETTING_KEYS.join(', ')}`);
     console.log('');
 
     const users = await prisma.user.count();

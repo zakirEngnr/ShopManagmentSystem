@@ -110,7 +110,24 @@ export async function checkStartupReadiness(options = {}) {
  *   server fails, for example when the port is already in use. The process is
  *   never killed by this function: the caller decides what to do.
  */
+/**
+ * Set by the entrypoint once `checkStartupReadiness()` has passed. In production
+ * the socket must never be opened before that guard (which includes the
+ * monetary compatibility gate). Tests run with NODE_ENV != 'production', so a
+ * direct `startServer()` call in a test is unaffected.
+ */
+let startupReadinessChecked = false;
+
 export function startServer({ port = env.PORT, host = env.HOST, onError = null } = {}) {
+  // Defence in depth: refuse a production start that bypassed the readiness
+  // (database structure + monetary compatibility) check.
+  if (env.NODE_ENV === 'production' && !startupReadinessChecked) {
+    throw new Error(
+      'refusing to start: the startup database/monetary readiness check was not performed. ' +
+      'Start the application through src/index.js so checkStartupReadiness() runs first.',
+    );
+  }
+
   // Backups require a local file database. Fail fast at startup with a clear
   // message instead of silently skipping backups on a remote libSQL DB.
   assertLocalDatabase();
@@ -175,6 +192,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     logger.error('The server was NOT started.');
     process.exit(1);
   }
+
+  // The readiness/monetary guard passed; the gate in startServer() may open.
+  startupReadinessChecked = true;
 
   const server = startServer({
     port: env.PORT,

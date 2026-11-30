@@ -144,6 +144,17 @@ database is not application-ready.
   marker in `Setting` (it is schema-level state, not shop data). Deleting it
   would turn a valid PAISA database into `INVALID_OR_MIXED`, which the startup
   guard refuses. `clean-shop-data` therefore leaves a startable database.
+- `wipe-data.mjs` also preserves `Setting.money.unit`: its core
+  (`scripts/lib/wipe-shop-data.mjs`) empties what is safe to empty and keeps the
+  marker. A PAISA database therefore stays `PAISA_INTEGER` after a wipe; a
+  legacy database stays `LEGACY_RUPEES` and no marker is invented.
+- `prisma/seed.js` only upserts reference data (it never deletes rows and never
+  touches `money.unit`). It refuses `NODE_ENV=production` (unless
+  `--allow-production`), a database that does not exist, and an `INVALID_OR_MIXED`
+  state, and prints the resolved database file before writing.
+- The write-capable `dev-tools/*` scripts now require an explicit target and
+  refuse `NODE_ENV=production` / the protected `shop.db` unless explicitly
+  authorised; they never touch `money.unit`.
 - `clean-shop-data.mjs` and `reset-admin.mjs` require explicit confirmation
   (and `--allow-real-shop` for the real `shop.db`, and refuse
   `NODE_ENV=production` by default). They never run automatically.

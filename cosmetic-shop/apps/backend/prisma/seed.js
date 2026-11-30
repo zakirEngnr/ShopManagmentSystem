@@ -1,9 +1,52 @@
 import 'dotenv/config';
-import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+import fs from 'node:fs';
 import bcrypt from 'bcryptjs';
+import { createPrismaClient } from '../src/db/prismaClientFactory.js';
+import { resolveDatabaseFilePath } from '../src/utils/databasePath.js';
+import { readMonetaryState, MONETARY_STATE } from '../src/utils/databaseCompatibility.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL not set');
+
+// --- safety gate -----------------------------------------------------------
+// The seed only upserts reference data (admin, settings, sample catalogue); it
+// never deletes rows and never touches Setting.money.unit. It must still not
+// run blindly:
+//   * refuse NODE_ENV=production unless the owner passes --allow-production;
+//   * show and validate the RESOLVED database file (never a remote URL);
+//   * refuse a database that does not exist yet (run migrations first);
+//   * refuse an INVALID_OR_MIXED monetary state (writing into an unknown unit
+//     would corrupt the shop). It never repairs/creates the marker.
+{
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const allowProduction = process.argv.includes('--allow-production');
+  if (nodeEnv === 'production' && !allowProduction) {
+    throw new Error('refusing to seed while NODE_ENV=production. Pass --allow-production to override.');
+  }
+
+  let targetPath;
+  try {
+    targetPath = resolveDatabaseFilePath(databaseUrl);
+  } catch (err) {
+    throw new Error(`refusing to seed: ${err.message}`);
+  }
+  console.log(`[seed] target database: ${targetPath}`);
+
+  if (!fs.existsSync(targetPath)) {
+    throw new Error('refusing to seed: the database file does not exist. Run "prisma migrate deploy" first.');
+  }
+
+  const state = await readMonetaryState(targetPath);
+  if (state.state === MONETARY_STATE.INVALID_OR_MIXED) {
+    const reasons = state.reasons.length ? ` (${state.reasons.join('; ')})` : '';
+    throw new Error(
+      `refusing to seed: the database monetary state is ${state.state}${reasons}. ` +
+      'Run "prisma migrate deploy" or restore a valid backup first; the seed never alters money.unit.',
+    );
+  }
+  console.log(`[seed] monetary state: ${state.state}`);
+}
+
 const prisma = createPrismaClient(databaseUrl);
 
 function requireEnv(name) {
