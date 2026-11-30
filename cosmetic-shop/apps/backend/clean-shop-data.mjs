@@ -84,7 +84,13 @@ async function main() {
       const deletedProducts = await tx.product.deleteMany();
       const deletedBrands = await tx.brand.deleteMany();
       const deletedCategories = await tx.category.deleteMany();
-      const deletedSettings = await tx.setting.deleteMany();
+      // Preserve the monetary unit marker. It lives in Setting but it is
+      // schema-level state, not shop data: deleting it would leave the
+      // integer-paisa columns without the PAISA marker, i.e. an INVALID_OR_MIXED
+      // database that the startup guard refuses (see Task 2C.6.1).
+      const deletedSettings = await tx.setting.deleteMany({
+        where: { key: { not: 'money.unit' } },
+      });
       return { deletedSaleItems, deletedSales, deletedStockAdjusts, deletedExpenses, deletedProducts, deletedBrands, deletedCategories, deletedSettings };
     });
 

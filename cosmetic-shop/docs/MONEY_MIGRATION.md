@@ -137,3 +137,24 @@ The financial services still perform rupee `Number` arithmetic. They must be
 converted to paisa (`src/utils/financialPolicy.js` serializers / BigInt) before
 the application is run against a migrated database. Until then a migrated
 database is not application-ready.
+
+## Maintenance and recovery
+
+- `clean-shop-data.mjs` clears shop data but **preserves** the `money.unit`
+  marker in `Setting` (it is schema-level state, not shop data). Deleting it
+  would turn a valid PAISA database into `INVALID_OR_MIXED`, which the startup
+  guard refuses. `clean-shop-data` therefore leaves a startable database.
+- `clean-shop-data.mjs` and `reset-admin.mjs` require explicit confirmation
+  (and `--allow-real-shop` for the real `shop.db`, and refuse
+  `NODE_ENV=production` by default). They never run automatically.
+- `scripts/db-reconcile/` and `scripts/money-profiler/` refuse the live
+  `shop.db` and its backups in every mode (`reconcile --apply` additionally
+  requires `--yes-disposable` and a disposable root), so they cannot write the
+  active database.
+- Recovery is an explicit, bounded exception to the startup guard: the startup
+  guard only runs in `src/index.js` → `checkStartupReadiness`; `restore-backup.mjs`
+  / `performRestore` do not call it. Restoring a **verified** backup over an
+  `INVALID_OR_MIXED` database therefore remains possible; the previous database
+  is kept as a verified recovery copy, the restore refuses while the app is
+  running, and the startup guard still refuses the result if the restored
+  database is not startable.
