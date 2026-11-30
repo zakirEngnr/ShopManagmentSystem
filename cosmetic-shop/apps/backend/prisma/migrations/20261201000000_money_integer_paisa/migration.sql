@@ -6,13 +6,129 @@
 PRAGMA foreign_keys=OFF;
 BEGIN;
 
--- PRE-FLIGHT: abort (inside the transaction) if any monetary column is not
--- REAL, any stored value is not a finite REAL rupee amount inside the
--- approved maximum, any value is a genuine sub-paisa (> 0.25 paisa from an
--- integer), or a money.unit marker already exists.
+-- PRE-FLIGHT (runs inside the transaction, before any table is rebuilt).
+-- It enforces the profiler classifier (scripts/money-profiler/lib/classify.mjs)
+-- exactly, by reproducing the shortest round-trip decimal of every stored
+-- value in pure SQLite SQL:
+--   * declared column type must still be REAL for all 25 monetary columns;
+--   * every stored value must be a finite REAL rupee amount inside the approved
+--     maximum (Rs 10,000,000,000,000);
+--   * the shortest round-trip decimal is recovered with printf %.15g (falling
+--     back to %.16g). A value needing 17 significant digits (neither fits) is
+--     classified by its fraction length 17 - integerDigits, and any exponent form
+--     by (-exponent - 1) + mantissaDigits, which is the fixed-notation fraction
+--     length of the same value. 0/1/2 fraction digits = exact 2dp; 3..5 = a
+--     GENUINE sub-paisa value and the migration ABORTS; 6+ = the binary-noise band,
+--     accepted only when it is <= 0.25 paisa from an integer paisa (which is wider
+--     than any representable binary residue up to the maximum);
+--   * the money.unit marker must not exist yet (no double conversion).
 CREATE TABLE "_money_migration_guard" ("ok" INTEGER NOT NULL CHECK ("ok" = 1));
+
+-- Project every monetary value into one scan table, preserving its SQLite
+-- storage class (the column has BLOB affinity, so typeof() is not coerced).
+CREATE TABLE "_money_scan" ("col" TEXT NOT NULL, "v");
+INSERT INTO "_money_scan" ("col","v")
+  SELECT 'Product.costPrice', "costPrice" FROM "Product"
+  UNION ALL
+  SELECT 'Product.sellPrice', "sellPrice" FROM "Product"
+  UNION ALL
+  SELECT 'Supplier.balance', "balance" FROM "Supplier"
+  UNION ALL
+  SELECT 'Purchase.totalAmount', "totalAmount" FROM "Purchase"
+  UNION ALL
+  SELECT 'Purchase.paidAmount', "paidAmount" FROM "Purchase"
+  UNION ALL
+  SELECT 'PurchaseItem.unitCost', "unitCost" FROM "PurchaseItem"
+  UNION ALL
+  SELECT 'PurchaseItem.total', "total" FROM "PurchaseItem"
+  UNION ALL
+  SELECT 'SupplierPayment.amount', "amount" FROM "SupplierPayment"
+  UNION ALL
+  SELECT 'SupplierPaymentAllocation.amount', "amount" FROM "SupplierPaymentAllocation"
+  UNION ALL
+  SELECT 'Sale.subtotal', "subtotal" FROM "Sale"
+  UNION ALL
+  SELECT 'Sale.discount', "discount" FROM "Sale"
+  UNION ALL
+  SELECT 'Sale.total', "total" FROM "Sale"
+  UNION ALL
+  SELECT 'Sale.recognizedAmount', "recognizedAmount" FROM "Sale"
+  UNION ALL
+  SELECT 'Sale.cashReceived', "cashReceived" FROM "Sale"
+  UNION ALL
+  SELECT 'SaleItem.unitPrice', "unitPrice" FROM "SaleItem"
+  UNION ALL
+  SELECT 'SaleItem.unitCost', "unitCost" FROM "SaleItem"
+  UNION ALL
+  SELECT 'SaleItem.total', "total" FROM "SaleItem"
+  UNION ALL
+  SELECT 'SaleReturn.total', "total" FROM "SaleReturn"
+  UNION ALL
+  SELECT 'SaleReturnItem.refundAmount', "refundAmount" FROM "SaleReturnItem"
+  UNION ALL
+  SELECT 'SaleReturnItem.unitCost', "unitCost" FROM "SaleReturnItem"
+  UNION ALL
+  SELECT 'StockAdjust.unitCost', "unitCost" FROM "StockAdjust"
+  UNION ALL
+  SELECT 'Expense.amount', "amount" FROM "Expense"
+  UNION ALL
+  SELECT 'Customer.balance', "balance" FROM "Customer"
+  UNION ALL
+  SELECT 'KhataTransaction.amount', "amount" FROM "KhataTransaction"
+  UNION ALL
+  SELECT 'PaymentAllocation.amount', "amount" FROM "PaymentAllocation";
+
 INSERT INTO "_money_migration_guard" ("ok")
-SELECT CASE WHEN (SELECT COUNT(*) FROM (SELECT 1 FROM pragma_table_info('Product') WHERE name='costPrice' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Product" WHERE "costPrice" IS NOT NULL AND (typeof("costPrice") <> 'real' OR ABS("costPrice") > 10000000000000 OR ABS("costPrice" * 100 - ROUND("costPrice" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Product') WHERE name='sellPrice' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Product" WHERE "sellPrice" IS NOT NULL AND (typeof("sellPrice") <> 'real' OR ABS("sellPrice") > 10000000000000 OR ABS("sellPrice" * 100 - ROUND("sellPrice" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Supplier') WHERE name='balance' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Supplier" WHERE "balance" IS NOT NULL AND (typeof("balance") <> 'real' OR ABS("balance") > 10000000000000 OR ABS("balance" * 100 - ROUND("balance" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Purchase') WHERE name='totalAmount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Purchase" WHERE "totalAmount" IS NOT NULL AND (typeof("totalAmount") <> 'real' OR ABS("totalAmount") > 10000000000000 OR ABS("totalAmount" * 100 - ROUND("totalAmount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Purchase') WHERE name='paidAmount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Purchase" WHERE "paidAmount" IS NOT NULL AND (typeof("paidAmount") <> 'real' OR ABS("paidAmount") > 10000000000000 OR ABS("paidAmount" * 100 - ROUND("paidAmount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('PurchaseItem') WHERE name='unitCost' AND type <> 'REAL' UNION ALL SELECT 1 FROM "PurchaseItem" WHERE "unitCost" IS NOT NULL AND (typeof("unitCost") <> 'real' OR ABS("unitCost") > 10000000000000 OR ABS("unitCost" * 100 - ROUND("unitCost" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('PurchaseItem') WHERE name='total' AND type <> 'REAL' UNION ALL SELECT 1 FROM "PurchaseItem" WHERE "total" IS NOT NULL AND (typeof("total") <> 'real' OR ABS("total") > 10000000000000 OR ABS("total" * 100 - ROUND("total" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SupplierPayment') WHERE name='amount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SupplierPayment" WHERE "amount" IS NOT NULL AND (typeof("amount") <> 'real' OR ABS("amount") > 10000000000000 OR ABS("amount" * 100 - ROUND("amount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SupplierPaymentAllocation') WHERE name='amount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SupplierPaymentAllocation" WHERE "amount" IS NOT NULL AND (typeof("amount") <> 'real' OR ABS("amount") > 10000000000000 OR ABS("amount" * 100 - ROUND("amount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='subtotal' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Sale" WHERE "subtotal" IS NOT NULL AND (typeof("subtotal") <> 'real' OR ABS("subtotal") > 10000000000000 OR ABS("subtotal" * 100 - ROUND("subtotal" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='discount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Sale" WHERE "discount" IS NOT NULL AND (typeof("discount") <> 'real' OR ABS("discount") > 10000000000000 OR ABS("discount" * 100 - ROUND("discount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='total' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Sale" WHERE "total" IS NOT NULL AND (typeof("total") <> 'real' OR ABS("total") > 10000000000000 OR ABS("total" * 100 - ROUND("total" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='recognizedAmount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Sale" WHERE "recognizedAmount" IS NOT NULL AND (typeof("recognizedAmount") <> 'real' OR ABS("recognizedAmount") > 10000000000000 OR ABS("recognizedAmount" * 100 - ROUND("recognizedAmount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='cashReceived' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Sale" WHERE "cashReceived" IS NOT NULL AND (typeof("cashReceived") <> 'real' OR ABS("cashReceived") > 10000000000000 OR ABS("cashReceived" * 100 - ROUND("cashReceived" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='unitPrice' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleItem" WHERE "unitPrice" IS NOT NULL AND (typeof("unitPrice") <> 'real' OR ABS("unitPrice") > 10000000000000 OR ABS("unitPrice" * 100 - ROUND("unitPrice" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='unitCost' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleItem" WHERE "unitCost" IS NOT NULL AND (typeof("unitCost") <> 'real' OR ABS("unitCost") > 10000000000000 OR ABS("unitCost" * 100 - ROUND("unitCost" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='total' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleItem" WHERE "total" IS NOT NULL AND (typeof("total") <> 'real' OR ABS("total") > 10000000000000 OR ABS("total" * 100 - ROUND("total" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleReturn') WHERE name='total' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleReturn" WHERE "total" IS NOT NULL AND (typeof("total") <> 'real' OR ABS("total") > 10000000000000 OR ABS("total" * 100 - ROUND("total" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleReturnItem') WHERE name='refundAmount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleReturnItem" WHERE "refundAmount" IS NOT NULL AND (typeof("refundAmount") <> 'real' OR ABS("refundAmount") > 10000000000000 OR ABS("refundAmount" * 100 - ROUND("refundAmount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('SaleReturnItem') WHERE name='unitCost' AND type <> 'REAL' UNION ALL SELECT 1 FROM "SaleReturnItem" WHERE "unitCost" IS NOT NULL AND (typeof("unitCost") <> 'real' OR ABS("unitCost") > 10000000000000 OR ABS("unitCost" * 100 - ROUND("unitCost" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('StockAdjust') WHERE name='unitCost' AND type <> 'REAL' UNION ALL SELECT 1 FROM "StockAdjust" WHERE "unitCost" IS NOT NULL AND (typeof("unitCost") <> 'real' OR ABS("unitCost") > 10000000000000 OR ABS("unitCost" * 100 - ROUND("unitCost" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Expense') WHERE name='amount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Expense" WHERE "amount" IS NOT NULL AND (typeof("amount") <> 'real' OR ABS("amount") > 10000000000000 OR ABS("amount" * 100 - ROUND("amount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('Customer') WHERE name='balance' AND type <> 'REAL' UNION ALL SELECT 1 FROM "Customer" WHERE "balance" IS NOT NULL AND (typeof("balance") <> 'real' OR ABS("balance") > 10000000000000 OR ABS("balance" * 100 - ROUND("balance" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('KhataTransaction') WHERE name='amount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "KhataTransaction" WHERE "amount" IS NOT NULL AND (typeof("amount") <> 'real' OR ABS("amount") > 10000000000000 OR ABS("amount" * 100 - ROUND("amount" * 100)) > 0.25) UNION ALL SELECT 1 FROM pragma_table_info('PaymentAllocation') WHERE name='amount' AND type <> 'REAL' UNION ALL SELECT 1 FROM "PaymentAllocation" WHERE "amount" IS NOT NULL AND (typeof("amount") <> 'real' OR ABS("amount") > 10000000000000 OR ABS("amount" * 100 - ROUND("amount" * 100)) > 0.25) UNION ALL SELECT 1 FROM "Setting" WHERE "key" = 'money.unit')) = 0 THEN 1 ELSE 0 END;
+SELECT CASE WHEN (
+  (SELECT COUNT(*) FROM (
+    SELECT 1 FROM pragma_table_info('Product') WHERE name='costPrice' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Product') WHERE name='sellPrice' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Supplier') WHERE name='balance' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Purchase') WHERE name='totalAmount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Purchase') WHERE name='paidAmount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('PurchaseItem') WHERE name='unitCost' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('PurchaseItem') WHERE name='total' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SupplierPayment') WHERE name='amount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SupplierPaymentAllocation') WHERE name='amount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='subtotal' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='discount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='total' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='recognizedAmount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Sale') WHERE name='cashReceived' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='unitPrice' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='unitCost' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleItem') WHERE name='total' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleReturn') WHERE name='total' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleReturnItem') WHERE name='refundAmount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('SaleReturnItem') WHERE name='unitCost' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('StockAdjust') WHERE name='unitCost' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Expense') WHERE name='amount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('Customer') WHERE name='balance' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('KhataTransaction') WHERE name='amount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM pragma_table_info('PaymentAllocation') WHERE name='amount' AND type <> 'REAL'
+    UNION ALL SELECT 1 FROM "Setting" WHERE "key" = 'money.unit'
+  ))
+  + (SELECT COUNT(*) FROM (
+      SELECT "v", "fd" FROM (
+        SELECT "v", (CASE
+        WHEN "s" IS NULL THEN 17 - (CASE WHEN ABS("v") < 1 THEN 0 ELSE length(CAST(CAST(ABS("v") AS INTEGER) AS TEXT)) END)
+        WHEN instr("s",'e')>0 OR instr("s",'E')>0 THEN (-CAST(substr(lower("s"), instr(lower("s"),'e')+1) AS INTEGER) - 1) + length(replace(rtrim(replace(substr("s", 1, instr(lower("s"),'e')-1),'.',''),'0'),'-',''))
+        WHEN instr("s",'.')>0 THEN length(rtrim(substr("s", instr("s",'.')+1),'0'))
+        ELSE 0 END) AS "fd"
+        FROM (
+          SELECT "v", CASE WHEN CAST(printf('%.15g', "v") AS REAL) = "v" THEN printf('%.15g', "v")
+           WHEN CAST(printf('%.16g', "v") AS REAL) = "v" THEN printf('%.16g', "v")
+           ELSE NULL END AS "s"
+          FROM "_money_scan" WHERE "v" IS NOT NULL
+        )
+      )
+      WHERE typeof("v") <> 'real'
+         OR ABS("v") > 10000000000000
+         OR "fd" BETWEEN 3 AND 5
+         OR ("fd" >= 6 AND ABS("v"*100 - ROUND("v"*100)) > 0.25)
+    ))
+  ) = 0 THEN 1 ELSE 0 END;
+DROP TABLE "_money_scan";
 DROP TABLE "_money_migration_guard";
 
 -- REBUILD + CONVERT (exact decimal-string conversion: printf %.2f, strip .)

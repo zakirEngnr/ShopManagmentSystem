@@ -89,12 +89,106 @@ export const MONETARY_STATE = Object.freeze({
   INVALID_OR_MIXED: 'INVALID_OR_MIXED',
 });
 
-/** Documented future startup behaviour for each state (not wired in yet). */
+/** Documented startup behaviour for each state (enforced by decideMonetaryStartup). */
 export const STARTUP_BEHAVIOR = Object.freeze({
-  LEGACY_RUPEES: 'start normally with rupee arithmetic; the paisa services are inactive',
-  PAISA_INTEGER: 'start with integer-paisa arithmetic',
+  LEGACY_RUPEES: 'start normally with rupee arithmetic when no monetary migration is recorded',
+  PAISA_INTEGER: 'start with integer-paisa arithmetic only when the monetary migration is recorded',
   INVALID_OR_MIXED: 'refuse to start; require operator repair/restore; never auto-convert',
 });
+
+/**
+ * The migration that converts every monetary column from REAL rupees to
+ * INTEGER paisa. It is the ONLY migration that changes the monetary unit, so
+ * the startup guard keys its decision on exactly this name.
+ */
+export const MONEY_MIGRATION_NAME = '20261201000000_money_integer_paisa';
+
+/** The startup decision for a database's monetary state. */
+export const STARTUP_DECISION = Object.freeze({ ALLOW: 'ALLOW', REFUSE: 'REFUSE' });
+
+/**
+ * Decide whether the application may start against a database whose monetary
+ * state and migration history have already been read. PURE: it performs no
+ * I/O and never migrates or mutates anything.
+ *
+ * Rules (see Task 2C.6.1):
+ *   * LEGACY_RUPEES with no monetary migration recorded          -> ALLOW
+ *   * LEGACY_RUPEES but the monetary migration is recorded/failed-> REFUSE (contradiction)
+ *   * PAISA_INTEGER with the monetary migration finished          -> ALLOW
+ *   * PAISA_INTEGER with the monetary migration missing/failed    -> REFUSE
+ *   * INVALID_OR_MIXED / unknown                                  -> REFUSE
+ *
+ * @param {object} input
+ * @param {{state?: string, reasons?: string[], unitMarker?: string|null}} [input.monetary]
+ * @param {{applied?: string[], failed?: Array<{name:string,finished?:boolean,rolledBack?:boolean}>}} [input.history]
+ * @returns {{decision: string, code: string, reasons: string[], moneyUnit: string|null,
+ *   moneyMigrationRecorded: boolean, moneyMigrationFailed: boolean, moneyMigrationPending: boolean}}
+ */
+export function decideMonetaryStartup({ monetary, history } = {}) {
+  const state = monetary?.state ?? null;
+  const stateReasons = Array.isArray(monetary?.reasons) ? monetary.reasons : [];
+  const applied = new Set(Array.isArray(history?.applied) ? history.applied : []);
+  const failed = Array.isArray(history?.failed) ? history.failed : [];
+  const moneyRecorded = applied.has(MONEY_MIGRATION_NAME);
+  const moneyFailed = failed.some((migration) => migration && migration.name === MONEY_MIGRATION_NAME);
+  const moneyPending = !moneyRecorded && !moneyFailed;
+
+  const result = (decision, code, reasons, moneyUnit) => ({
+    decision,
+    code,
+    reasons,
+    moneyUnit,
+    moneyMigrationRecorded: moneyRecorded,
+    moneyMigrationFailed: moneyFailed,
+    moneyMigrationPending: moneyPending,
+  });
+
+  if (state === MONETARY_STATE.LEGACY_RUPEES) {
+    if (moneyRecorded) {
+      return result(STARTUP_DECISION.REFUSE, 'MONEY_MIGRATION_RECORDED_BUT_NOT_APPLIED', [
+        ...stateReasons,
+        `The migration "${MONEY_MIGRATION_NAME}" is recorded as applied, but the monetary ` +
+        'columns are still REAL rupees. The migration history and the schema contradict each ' +
+        'other; refusing to start.',
+      ], UNIT_MARKER_RUPEES);
+    }
+    if (moneyFailed) {
+      return result(STARTUP_DECISION.REFUSE, 'MONEY_MIGRATION_FAILED', [
+        ...stateReasons,
+        `A previous attempt to apply the monetary migration "${MONEY_MIGRATION_NAME}" is ` +
+        'recorded as FAILED. The database is still in rupees, but the migration history is ' +
+        'incomplete and must be resolved before the shop may start.',
+      ], UNIT_MARKER_RUPEES);
+    }
+    return result(STARTUP_DECISION.ALLOW, 'LEGACY_RUPEES', [], UNIT_MARKER_RUPEES);
+  }
+
+  if (state === MONETARY_STATE.PAISA_INTEGER) {
+    if (moneyFailed) {
+      return result(STARTUP_DECISION.REFUSE, 'MONEY_MIGRATION_FAILED', [
+        ...stateReasons,
+        `The monetary columns are integer paisa, but the migration "${MONEY_MIGRATION_NAME}" ` +
+        'is recorded as FAILED. This is the unsafe "conversion committed but bookkeeping did ' +
+        'not" state; refusing to start. Restore the verified pre-migration backup.',
+      ], UNIT_MARKER_PAISA);
+    }
+    if (!moneyRecorded) {
+      return result(STARTUP_DECISION.REFUSE, 'MONEY_MIGRATION_NOT_RECORDED', [
+        ...stateReasons,
+        `The monetary columns are integer paisa, but the migration "${MONEY_MIGRATION_NAME}" ` +
+        'is not recorded in _prisma_migrations. The conversion may have committed without its ' +
+        'bookkeeping; refusing to start. Restore the verified pre-migration backup.',
+      ], UNIT_MARKER_PAISA);
+    }
+    return result(STARTUP_DECISION.ALLOW, 'PAISA_INTEGER', [], UNIT_MARKER_PAISA);
+  }
+
+  return result(STARTUP_DECISION.REFUSE, 'MONETARY_STATE_INVALID', [
+    ...stateReasons,
+    'The monetary schema/unit state is invalid or mixed. Refusing to start: the shop would ' +
+    'read or write rupees and paisa as if they were the same unit.',
+  ], null);
+}
 
 function normalizeDeclaredType(type) {
   const value = String(type ?? '').trim().toUpperCase();
@@ -160,9 +254,13 @@ export function classifyMonetaryState({ columns, unitMarker } = {}) {
 /**
  * Read the monetary state of a database file (read-only). Never writes a
  * marker and never converts data.
+ *
+ * @param {string} dbFile
+ * @param {object} [options]
+ * @param {object} [options.facts] - already-read `readDatabaseFacts()` result to reuse.
  */
-export async function readMonetaryState(dbFile) {
-  const facts = await readDatabaseFacts(dbFile);
+export async function readMonetaryState(dbFile, options = {}) {
+  const facts = options.facts ?? (await readDatabaseFacts(dbFile));
   const columns = MONETARY_COLUMNS.map((spec) => {
     const table = facts.tables.find((candidate) => candidate.name === spec.table);
     const column = table ? table.columns.find((candidate) => candidate.name === spec.column) : undefined;
@@ -328,6 +426,9 @@ export default {
   UNIT_MARKER_RUPEES,
   MONETARY_STATE,
   STARTUP_BEHAVIOR,
+  MONEY_MIGRATION_NAME,
+  STARTUP_DECISION,
   classifyMonetaryState,
+  decideMonetaryStartup,
   readMonetaryState,
 };

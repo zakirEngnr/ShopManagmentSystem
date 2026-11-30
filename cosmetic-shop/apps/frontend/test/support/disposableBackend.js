@@ -30,6 +30,17 @@ export const ADMIN_EMAIL = 'audit-integration@shop.local';
 export const ADMIN_PASSWORD = 'AuditIntegration!2026';
 const ADMIN_HASH = '$2a$10$EtA4OCx0MFTIqLC9F3pH3O4Y7G3qDZtcIm5Gg2daZzOuTI4QT3GAK';
 
+// The monetary-unit migration. The backend services still use rupee Number
+// arithmetic, so the disposable database of these integration tests is a
+// LEGITIMATE LEGACY (REAL rupees) database with the monetary migration still
+// pending - exactly what the startup guard allows while the shop runs on
+// rupees. Replaying the monetary migration here would produce integer-paisa
+// columns WITHOUT the matching _prisma_migrations bookkeeping, i.e. the unsafe
+// "conversion committed but not recorded" state that the startup guard (Task
+// 2C.6.1) deliberately refuses. When the services are converted to paisa
+// (Task 2C.7) this harness must apply the monetary migration AND record it.
+const MONEY_MIGRATION = '20261201000000_money_integer_paisa';
+
 /** Build the disposable database by replaying the migration SQL. */
 function buildDisposableDatabase(target) {
   const migrationsDir = path.join(backendDir, 'prisma', 'migrations');
@@ -40,6 +51,7 @@ function buildDisposableDatabase(target) {
 
   const db = new DatabaseSync(target);
   for (const name of names) {
+    if (name === MONEY_MIGRATION) continue; // keep the legacy (rupee) schema
     db.exec(fs.readFileSync(path.join(migrationsDir, name, 'migration.sql'), 'utf8'));
   }
   return db;

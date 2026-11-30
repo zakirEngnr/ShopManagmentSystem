@@ -27,6 +27,9 @@ import {
   inspectDatabaseCompatibility,
   listRepositoryMigrations,
   readSchemaRequirements,
+  readMonetaryState,
+  decideMonetaryStartup,
+  STARTUP_DECISION,
 } from '../utils/databaseCompatibility.js';
 
 let lastCheck = null;
@@ -192,6 +195,27 @@ export async function checkDatabaseHealth(options = {}) {
       );
     }
 
+    // Monetary unit / migration-history safety (read-only, never migrates).
+    // A LEGACY (rupee) database may start while the monetary migration is still
+    // pending; an INTEGER-paisa database may only start when that migration is
+    // recorded as finished. Mixed states are always refused.
+    const monetaryState = await readMonetaryState(databasePath, { facts: compatibility.facts });
+    const monetary = decideMonetaryStartup({
+      monetary: monetaryState,
+      history: compatibility.history,
+    });
+    if (monetary.decision === STARTUP_DECISION.REFUSE) {
+      errors.push(
+        'The database cannot be used safely for money right now. '
+        + monetary.reasons.filter(Boolean).join(' '),
+      );
+    } else if (monetary.moneyMigrationPending) {
+      warnings.push(
+        'The database still stores money in rupees; the integer-paisa migration '
+        + 'has not been applied yet.',
+      );
+    }
+
     const result = {
       ok: errors.length === 0,
       databasePath,
@@ -199,6 +223,7 @@ export async function checkDatabaseHealth(options = {}) {
       warnings,
       structure: compatibility.structure,
       history: compatibility.history,
+      monetary,
       missing: false,
     };
     lastCheck = result;

@@ -71,6 +71,12 @@ export async function checkStartupReadiness(options = {}) {
       if (health.recovery?.message) errors.push(health.recovery.message);
     } else {
       errors.push('The database is not compatible with this version of the application.');
+      // Include the specific reasons the health check found (missing
+      // structure, an unsafe monetary state, or incomplete migration history)
+      // so the operator sees WHY the shop refused to start.
+      for (const detail of Array.isArray(health.errors) ? health.errors : []) {
+        if (typeof detail === 'string' && detail.trim() !== '') errors.push(detail);
+      }
       errors.push('Restore a compatible backup, or run the migrations.');
     }
   }

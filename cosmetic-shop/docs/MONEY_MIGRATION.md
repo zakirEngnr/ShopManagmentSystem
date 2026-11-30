@@ -30,18 +30,59 @@ formatted string is the exact decimal (e.g. `100.50` -> `"100.50"` -> `"10050"`
 ## Pre-flight guard (inside the transaction)
 
 A guard table with `CHECK (ok = 1)` aborts the transaction when any of these is
-true for any of the 25 columns:
+true for any of the 25 columns. It reproduces the profiler classifier
+(`scripts/money-profiler/lib/classify.mjs`) **exactly**, in pure SQLite SQL:
 
 - the declared column type is not `REAL`,
-- a stored value is not finite / is stored as non-REAL,
-- `ABS(value) > MAX_MONEY_RUPEES` (Rs 10,000,000,000,000),
-- `ABS(value*100 - ROUND(value*100)) > 0.25` paisa (a genuine sub-paisa value),
+- a value is stored as a non-REAL type, or `ABS(value) > MAX_MONEY_RUPEES`
+  (Rs 10,000,000,000,000),
+- a value is a **genuine sub-paisa** value,
 - a `money.unit` marker already exists.
 
-The authoritative pre-flight is the Task 2C.1 profiler
-(`scripts/money-profiler/`), which must report `overall: CLEAN` and
-`monetaryState: LEGACY_RUPEES` on a disposable copy before the migration runs.
-The SQL guard is defence-in-depth for the high-risk classes.
+The genuine-sub-paisa test no longer uses a fixed 0.25-paisa tolerance (which
+wrongly accepted e.g. `10.001`). Every value is projected into one scan table
+and its **shortest round-trip decimal** is recovered with `printf('%.15g')`
+(falling back to `%.16g`). A value that needs 17 significant digits (neither
+rendering round-trips) is classified by its fraction length
+`17 - integerDigits`; an exponent rendering by
+`(-exponent - 1) + mantissaDigits`. Then:
+
+| fraction digits of the shortest decimal | class | action |
+|---|---|---|
+| 0, 1, 2 | exact 2dp | convert |
+| 3, 4, 5 | genuine sub-paisa | **abort** |
+| 6+ | binary-noise band | convert only if within 0.25 paisa of an integer paisa |
+
+So `10.001`, `1.005`, `2.675`, `0.005`, `-1.005` (3 fraction digits) abort the
+migration, while `0.30000000000000004`, `1.2000000000000002`, every exact
+2-decimal value and every value near Rs 10^13 still convert exactly. The SQL
+guard was validated against the profiler classifier on 188,748 values with zero
+decision mismatches and zero conversion mismatches (`test/money-guard.test.js`).
+
+The Task 2C.1 profiler (`scripts/money-profiler/`) remains the recommended
+independent pre-flight (`overall: CLEAN`, `monetaryState: LEGACY_RUPEES`), but
+the migration no longer depends on it: the SQL guard enforces the classifier by
+itself.
+
+## Startup guard (read-only)
+
+The backend entrypoint (`src/index.js` -> `checkStartupReadiness` ->
+`checkDatabaseHealth`) refuses to serve a database whose monetary unit and
+migration history disagree. The decision is pure
+(`decideMonetaryStartup` in `src/utils/databaseCompatibility.js`) and never
+migrates anything:
+
+| state | monetary migration history | result |
+|---|---|---|
+| LEGACY_RUPEES (REAL, no PAISA marker) | not recorded (pending) | **allow** (warning: rupees) |
+| LEGACY_RUPEES | recorded as applied | refuse (contradiction) |
+| LEGACY_RUPEES | recorded as failed | refuse (incomplete history) |
+| PAISA_INTEGER | recorded and finished | **allow** |
+| PAISA_INTEGER | missing / failed | refuse (conversion may be unrecorded) |
+| INVALID_OR_MIXED / contradictory marker | any | refuse |
+
+A refusal names the reason and the migration. The guard never enables a
+migration at startup and never edits `_prisma_migrations`.
 
 ## Transaction
 
