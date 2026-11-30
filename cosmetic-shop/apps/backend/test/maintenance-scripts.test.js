@@ -1,14 +1,34 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempDb } from '../test-support/tempDb.js';
 
 const backendDir = path.resolve(import.meta.dirname, '..');
-const wipeScript = path.join(backendDir, 'wipe-data.mjs');
 const cleanScript = path.join(backendDir, 'clean-shop-data.mjs');
 const resetScript = path.join(backendDir, 'reset-admin.mjs');
+
+// The tracked/committed wipe-data.mjs is what ships. The working tree may carry
+// an unsaved, overridden copy of this file (a local experiment) that ignores
+// DATABASE_URL and hard-codes `file:./shop.db`; executing that copy in a test
+// could WRITE the live database. To keep the suite safe AND to test the real
+// shipped behaviour, this test runs an isolated copy of the COMMITTED blob
+// (git show HEAD) placed next to the modules it imports. It is never the
+// working-tree file.
+let wipeScript = null;
+
+function extractCommittedWipe() {
+  const source = execFileSync(
+    'git',
+    ['show', 'HEAD:cosmetic-shop/apps/backend/wipe-data.mjs'],
+    { cwd: backendDir, encoding: 'utf8' },
+  );
+  const target = path.join(backendDir, `.wipe-committed-under-test-${process.pid}.mjs`);
+  fs.writeFileSync(target, source);
+  return target;
+}
 
 let ctx;
 let prisma;
@@ -23,6 +43,7 @@ function run(script, args, envOverrides = {}) {
 }
 
 before(async () => {
+  wipeScript = extractCommittedWipe();
   ctx = await createTempDb({ prefix: 'maint-', backendDir });
   const db = await import(pathToFileURL(path.join(backendDir, 'src', 'db', 'prisma.js')).href);
   prisma = db.prisma;
@@ -38,6 +59,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (wipeScript) { try { fs.rmSync(wipeScript, { force: true }); } catch { /* best effort */ } }
   if (prisma) await prisma.$disconnect();
   if (ctx) ctx.cleanup();
 });
