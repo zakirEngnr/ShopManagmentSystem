@@ -149,9 +149,12 @@ database is not application-ready.
   marker. A PAISA database therefore stays `PAISA_INTEGER` after a wipe; a
   legacy database stays `LEGACY_RUPEES` and no marker is invented.
 - `prisma/seed.js` only upserts reference data (it never deletes rows and never
-  touches `money.unit`). It refuses `NODE_ENV=production` (unless
-  `--allow-production`), a database that does not exist, and an `INVALID_OR_MIXED`
-  state, and prints the resolved database file before writing.
+  touches `money.unit`). It writes sample money as **exact integer paisa
+  (BigInt)** via the shared money utility and seeds **only** a `PAISA_INTEGER`
+  database. It refuses `NODE_ENV=production` **unconditionally** (there is no
+  override), a database that does not exist, `LEGACY_RUPEES` (fail closed, so it
+  never stores paisa in rupee columns) and `INVALID_OR_MIXED`; it prints the
+  resolved database file before writing.
 - The write-capable `dev-tools/*` scripts now require an explicit target and
   refuse `NODE_ENV=production` / the protected `shop.db` unless explicitly
   authorised; they never touch `money.unit`.

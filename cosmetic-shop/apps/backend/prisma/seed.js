@@ -4,24 +4,30 @@ import bcrypt from 'bcryptjs';
 import { createPrismaClient } from '../src/db/prismaClientFactory.js';
 import { resolveDatabaseFilePath } from '../src/utils/databasePath.js';
 import { readMonetaryState, MONETARY_STATE } from '../src/utils/databaseCompatibility.js';
+import { parseRupeesToPaisa } from '../src/utils/money.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL not set');
 
 // --- safety gate -----------------------------------------------------------
 // The seed only upserts reference data (admin, settings, sample catalogue); it
-// never deletes rows and never touches Setting.money.unit. It must still not
-// run blindly:
-//   * refuse NODE_ENV=production unless the owner passes --allow-production;
-//   * show and validate the RESOLVED database file (never a remote URL);
-//   * refuse a database that does not exist yet (run migrations first);
-//   * refuse an INVALID_OR_MIXED monetary state (writing into an unknown unit
-//     would corrupt the shop). It never repairs/creates the marker.
+// never deletes rows and never touches Setting.money.unit. Its monetary sample
+// values are written as EXACT integer paisa (JavaScript BigInt), because the
+// schema stores money as BigInt paisa. Therefore the seed:
+//   * refuses NODE_ENV=production UNCONDITIONALLY (no CLI flag / env var can
+//     override it);
+//   * shows and validates the RESOLVED database file (never a remote URL);
+//   * refuses a database that does not exist yet (run migrations first);
+//   * seeds ONLY a PAISA_INTEGER database. It FAILS CLOSED on LEGACY_RUPEES
+//     (it would otherwise store paisa into rupee columns) and on
+//     INVALID_OR_MIXED. It never creates/alters money.unit.
 {
   const nodeEnv = process.env.NODE_ENV || 'development';
-  const allowProduction = process.argv.includes('--allow-production');
-  if (nodeEnv === 'production' && !allowProduction) {
-    throw new Error('refusing to seed while NODE_ENV=production. Pass --allow-production to override.');
+  // Production is never seeded. There is deliberately NO override.
+  if (nodeEnv === 'production') {
+    throw new Error(
+      'refusing to seed: NODE_ENV=production is never allowed (seeding is a setup/dev operation).',
+    );
   }
 
   let targetPath;
@@ -37,14 +43,22 @@ if (!databaseUrl) throw new Error('DATABASE_URL not set');
   }
 
   const state = await readMonetaryState(targetPath);
-  if (state.state === MONETARY_STATE.INVALID_OR_MIXED) {
+  console.log(`[seed] monetary state: ${state.state}`);
+  if (state.state === MONETARY_STATE.PAISA_INTEGER) {
+    // Correct target: monetary fields are integer paisa (BigInt).
+  } else if (state.state === MONETARY_STATE.LEGACY_RUPEES) {
+    throw new Error(
+      'refusing to seed: this is a LEGACY_RUPEES database. The seed writes exact integer ' +
+      'paisa (BigInt) and would store rupees in paisa columns. Run "prisma migrate deploy" ' +
+      'to convert the database to PAISA_INTEGER first.',
+    );
+  } else {
     const reasons = state.reasons.length ? ` (${state.reasons.join('; ')})` : '';
     throw new Error(
       `refusing to seed: the database monetary state is ${state.state}${reasons}. ` +
       'Run "prisma migrate deploy" or restore a valid backup first; the seed never alters money.unit.',
     );
   }
-  console.log(`[seed] monetary state: ${state.state}`);
 }
 
 const prisma = createPrismaClient(databaseUrl);
@@ -125,14 +139,27 @@ async function main() {
   }
   const genericBrand = await prisma.brand.findUnique({ where: { name: 'Generic' } });
 
+  // Sample monetary values are DEFINED in rupees but PERSISTED as exact integer
+  // paisa (BigInt) through the shared money utility: the conversion is
+  // string-based (no floating-point multiplication) and range-checked against
+  // the central financial policy. Prisma reads these columns back as BigInt.
   const samples = [
-    { sku: 'COS-001', barcode: '1000000000001', name: 'Lipstick Red', type: 'COSMETIC', costPrice: 200, sellPrice: 350, stock: 20, lowStockAt: 5, categoryId: cosmeticCat.id, brandId: genericBrand.id },
-    { sku: 'COS-002', barcode: '1000000000002', name: 'Face Cream 50ml', type: 'COSMETIC', costPrice: 400, sellPrice: 650, stock: 15, lowStockAt: 5, categoryId: cosmeticCat.id, brandId: genericBrand.id },
-    { sku: 'JWL-001', barcode: null, name: 'Golden Earrings Peacock', type: 'JEWELRY', costPrice: 300, sellPrice: 550, stock: 10, lowStockAt: 3, categoryId: jewelryCat.id, brandId: genericBrand.id },
-    { sku: 'JWL-002', barcode: null, name: 'Silver Anklet Pair', type: 'JEWELRY', costPrice: 250, sellPrice: 450, stock: 8, lowStockAt: 3, categoryId: jewelryCat.id, brandId: genericBrand.id },
+    { sku: 'COS-001', barcode: '1000000000001', name: 'Lipstick Red', type: 'COSMETIC', costPriceRupees: 200, sellPriceRupees: 350, stock: 20, lowStockAt: 5, categoryId: cosmeticCat.id, brandId: genericBrand.id },
+    { sku: 'COS-002', barcode: '1000000000002', name: 'Face Cream 50ml', type: 'COSMETIC', costPriceRupees: 400, sellPriceRupees: 650, stock: 15, lowStockAt: 5, categoryId: cosmeticCat.id, brandId: genericBrand.id },
+    { sku: 'JWL-001', barcode: null, name: 'Golden Earrings Peacock', type: 'JEWELRY', costPriceRupees: 300, sellPriceRupees: 550, stock: 10, lowStockAt: 3, categoryId: jewelryCat.id, brandId: genericBrand.id },
+    { sku: 'JWL-002', barcode: null, name: 'Silver Anklet Pair', type: 'JEWELRY', costPriceRupees: 250, sellPriceRupees: 450, stock: 8, lowStockAt: 3, categoryId: jewelryCat.id, brandId: genericBrand.id },
   ];
   for (const p of samples) {
-    await prisma.product.upsert({ where: { sku: p.sku }, update: {}, create: p });
+    const { costPriceRupees, sellPriceRupees, ...rest } = p;
+    await prisma.product.upsert({
+      where: { sku: p.sku },
+      update: {},
+      create: {
+        ...rest,
+        costPrice: parseRupeesToPaisa(costPriceRupees),
+        sellPrice: parseRupeesToPaisa(sellPriceRupees),
+      },
+    });
   }
   console.log('[seed] products ok:', samples.length);
   console.log('[seed] done.');
