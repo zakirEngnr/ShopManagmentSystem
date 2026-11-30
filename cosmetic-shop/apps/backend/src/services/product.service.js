@@ -1,5 +1,10 @@
 import { prisma } from '../db/prisma.js';
 import { mapPrismaError, httpError } from '../utils/prismaErrors.js';
+import {
+  parseRequestMoney,
+  serializeIndividualPaisa,
+  toHttpMoneyError,
+} from '../utils/moneyBoundary.js';
 import { saveImage, deleteImageFileSilent, imageUrlToFilename } from './upload.service.js';
 
 /**
@@ -30,6 +35,45 @@ function toUpdateData(data) {
   return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* Money boundary (Task 2C.7.2)                                        */
+/* ------------------------------------------------------------------ */
+// The database stores costPrice/sellPrice as BigInt paisa. Requests carry
+// decimal rupee Numbers (preserved API contract). MoneyValidationError is the
+// only error mapped to 400; anything else passes through unchanged.
+
+/** Decimal rupees (request) -> BigInt paisa, mapping a money error to 400. */
+function toPaisaBoundary(value) {
+  try {
+    return parseRequestMoney(value);
+  } catch (err) {
+    const mapped = toHttpMoneyError(err);
+    throw mapped ?? err;
+  }
+}
+
+/** Convert the monetary request fields (present keys only) to BigInt paisa. */
+function convertProductMoney(data) {
+  const out = { ...data };
+  if (out.costPrice !== undefined) out.costPrice = toPaisaBoundary(out.costPrice);
+  if (out.sellPrice !== undefined) out.sellPrice = toPaisaBoundary(out.sellPrice);
+  return out;
+}
+
+/** BigInt paisa (Prisma) -> decimal rupee Number for the API response. */
+function serializeProductMoney(value) {
+  return value === null || value === undefined ? null : serializeIndividualPaisa(value);
+}
+
+/** Copy a product row, serializing its monetary fields to decimal rupees. */
+function serializeProduct(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = { ...row };
+  if ('costPrice' in out) out.costPrice = serializeProductMoney(out.costPrice);
+  if ('sellPrice' in out) out.sellPrice = serializeProductMoney(out.sellPrice);
+  return out;
+}
+
 async function assertCategoryExists(categoryId, db = prisma) {
   const row = await db.category.findUnique({ where: { id: categoryId } });
   if (!row) throw httpError(404, 'Category not found');
@@ -57,13 +101,13 @@ export async function listProducts(query) {
     prisma.product.count({ where }),
     prisma.product.findMany({ where, orderBy, take: limit, skip }),
   ]);
-  return { items, total, page, limit };
+  return { items: items.map(serializeProduct), total, page, limit };
 }
 
 export async function getProductById(id) {
   const row = await prisma.product.findUnique({ where: { id } });
   if (!row) throw httpError(404, 'Product not found');
-  return row;
+  return serializeProduct(row);
 }
 
 /**
@@ -112,14 +156,17 @@ export async function getProductByBarcode(barcode) {
     select: { ...BARCODE_LOOKUP_SELECT },
   });
   if (!row) throw httpError(404, 'Product not found');
-  return row;
+  return serializeProduct(row);
 }
 
 export async function createProduct(data, tx = prisma) {
-  await assertCategoryExists(data.categoryId, tx);
-  await assertBrandExists(data.brandId, tx);
+  // Convert rupee request money to BigInt paisa BEFORE any persistence.
+  const paid = convertProductMoney(data);
+  await assertCategoryExists(paid.categoryId, tx);
+  await assertBrandExists(paid.brandId, tx);
   try {
-    return await tx.product.create({ data: toCreateData(data) });
+    const created = await tx.product.create({ data: toCreateData(paid) });
+    return serializeProduct(created);
   } catch (err) {
     // A category/brand deleted between check and write surfaces as P2003.
     if (err && err.code === 'P2003') throw httpError(409, 'Product references missing records');
@@ -128,10 +175,13 @@ export async function createProduct(data, tx = prisma) {
 }
 
 export async function updateProduct(id, data) {
-  if (data.categoryId !== undefined) await assertCategoryExists(data.categoryId);
-  if (data.brandId !== undefined) await assertBrandExists(data.brandId);
+  // Convert only the monetary fields that are present (partial update).
+  const paid = convertProductMoney(data);
+  if (paid.categoryId !== undefined) await assertCategoryExists(paid.categoryId);
+  if (paid.brandId !== undefined) await assertBrandExists(paid.brandId);
   try {
-    return await prisma.product.update({ where: { id }, data: toUpdateData(data) });
+    const updated = await prisma.product.update({ where: { id }, data: toUpdateData(paid) });
+    return serializeProduct(updated);
   } catch (err) {
     if (err && err.code === 'P2003') throw httpError(409, 'Product references missing records');
     mapPrismaError(err, { entity: 'Product' });
@@ -217,7 +267,7 @@ export async function replaceProductImage(id, { buffer, ext }) {
           // (6) only after a successful swap, remove the old image file.
           const oldName = row.imageUrl ? imageUrlToFilename(row.imageUrl) : null;
           if (oldName) await deleteImageFileSilent(oldName);
-          return await prisma.product.findUnique({ where: { id } });
+          return serializeProduct(await prisma.product.findUnique({ where: { id } }));
         }
         // count 0: concurrent modification, retry with fresh current value.
       } catch (err) {
