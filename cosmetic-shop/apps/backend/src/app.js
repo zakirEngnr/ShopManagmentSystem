@@ -9,6 +9,11 @@ import { IMAGE_NAME_RE } from './middleware/upload.js';
 import apiRoutes from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
+// FIX: Allow JSON.stringify to handle BigInt values returned by Prisma 7
+BigInt.prototype.toJSON = function () {
+  return this.toString();
+};
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
