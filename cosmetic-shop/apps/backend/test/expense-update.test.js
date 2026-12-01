@@ -34,14 +34,16 @@ after(async () => {
 let seq = 0;
 async function seed(overrides = {}) {
   seq += 1;
+  const { amount = 100, ...rest } = overrides;
   return prisma.expense.create({
     data: {
       date: new Date('2026-02-10T09:30:00.000Z'),
       category: 'RENT',
       expenseName: 'Original Head',
       description: `Seed expense ${seq}`,
-      amount: 100,
-      ...overrides,
+      // amount is persisted as integer paisa; seed amounts are expressed in rupees.
+      amount: BigInt(amount) * 100n,
+      ...rest,
     },
   });
 }
@@ -167,7 +169,7 @@ test('a forced update failure leaves no phantom history row', async () => {
     assert.equal((await historyRows(expense.id)).length, 0,
       'a failed update must not leave a phantom history row');
     const after = await prisma.expense.findUnique({ where: { id: expense.id } });
-    assert.equal(after.amount, 50);
+    assert.equal(after.amount, 5000n);
   } finally {
     await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS "force_expense_update_failure"');
   }
@@ -212,5 +214,5 @@ test('an unchanged payload still records one audit row (no no-op detection)', as
 
   const stored = await prisma.expense.findUnique({ where: { id: expense.id } });
   assert.equal(stored.expenseName, 'Same Head');
-  assert.equal(stored.amount, 42);
+  assert.equal(stored.amount, 4200n);
 });

@@ -86,7 +86,8 @@ test('T1 valid create', async () => {
   const record = await prisma.expense.findFirst({ orderBy: { createdAt: 'desc' } });
   assert.equal(record.category, 'RENT');
   assert.equal(record.description, 'Office rent');
-  assert.equal(Number(record.amount), 1250);
+  // amount is persisted as integer paisa (Rs 1250 -> 125000 paisa).
+  assert.equal(Number(record.amount), 125000);
   assert.ok(record.date instanceof Date);
 
   const explicit = await req('POST', '/api/expenses', {
@@ -486,6 +487,7 @@ test('T14 existing expenses remain intact', async () => {
   });
   assert.ok(created, 'Expense record must exist');
   assert.equal(created.category, 'UTILITIES');
-  assert.equal(Number(created.amount), 150);
+  // amount is persisted as integer paisa (Rs 150 -> 15000 paisa).
+  assert.equal(Number(created.amount), 15000);
   assert.equal(created.expenseName, null, 'expenseName should be null when not provided');
 });

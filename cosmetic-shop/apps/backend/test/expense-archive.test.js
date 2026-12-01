@@ -78,14 +78,15 @@ function req(method, urlPath, opts = {}) {
 
 /** Create an expense and archive it when archived is true. */
 async function seed(overrides = {}) {
-  const { archived = false, ...data } = overrides;
+  const { archived = false, amount = 100, ...data } = overrides;
   const row = await prisma.expense.create({
     data: {
       date: new Date('2026-01-15T10:00:00.000Z'),
       category: 'RENT',
       expenseName: 'Head',
       description: 'An expense',
-      amount: 100,
+      // amount is persisted as integer paisa; seed amounts are expressed in rupees.
+      amount: BigInt(amount) * 100n,
       ...data,
     },
   });

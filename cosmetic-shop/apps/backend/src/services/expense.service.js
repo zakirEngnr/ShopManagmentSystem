@@ -1,10 +1,62 @@
 import { prisma } from '../db/prisma.js';
 import { EXPENSE_CATEGORIES } from '../config/constants.js';
 import { httpError, mapPrismaError } from '../utils/prismaErrors.js';
-import { add, toPaisa, fromPaisa } from '../utils/money.js';
+import {
+  parseRequestMoney,
+  serializeIndividualPaisa,
+  serializeAggregatePaisa,
+  toHttpMoneyError,
+} from '../utils/moneyBoundary.js';
 
-function toMoney(value) {
-  return fromPaisa(toPaisa(value || 0));
+/* ------------------------------------------------------------------ */
+/* Money boundary                                                      */
+/* ------------------------------------------------------------------ */
+// Expense.amount is persisted as BigInt integer paisa. Requests carry a
+// decimal rupee Number (preserved API contract); responses expose a decimal
+// rupee Number. ExpenseHistory snapshots keep their historical RUPEES
+// representation (see toHistorySnapshot). Only MoneyValidationError is mapped
+// to HTTP 400; any other error passes through unchanged.
+
+/**
+ * Parse an incoming rupee amount (Number or decimal String) into BigInt paisa.
+ *
+ * The existing business rule "amount must be positive" is preserved: a zero or
+ * negative amount is rejected as a 400. A malformed / over-precise / out-of-
+ * range amount is mapped to 400 only for the money validation error class.
+ */
+function parseExpenseAmount(value) {
+  let paisa;
+  try {
+    paisa = parseRequestMoney(value);
+  } catch (err) {
+    const mapped = toHttpMoneyError(err);
+    throw mapped ?? err;
+  }
+  if (paisa <= 0n) throw httpError(400, 'Amount must be a positive number');
+  return paisa;
+}
+
+/** Copy an expense row, serializing its BigInt-paisa amount to rupee Number. */
+function serializeExpense(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = { ...row };
+  if ('amount' in out) out.amount = serializeIndividualPaisa(out.amount);
+  return out;
+}
+
+/**
+ * Build the historical audit snapshot of an expense.
+ *
+ * ExpenseHistory.snapshot has always stored RUPEES: every previously written
+ * audit row is a rupee-based JSON snapshot. A new snapshot therefore converts
+ * the current BigInt-paisa amount back to its decimal rupee Number and NEVER
+ * lets a BigInt reach JSON.stringify. The value is serialized to a string from
+ * a freshly built object taken from the pre-mutation row, so the snapshot is a
+ * stable point-in-time copy that later expense changes cannot mutate.
+ */
+function toHistorySnapshot(expense) {
+  const snapshot = { ...expense, amount: serializeIndividualPaisa(expense.amount) };
+  return JSON.stringify(snapshot);
 }
 
 function parseDateValue(rawValue, label = 'date') {
@@ -35,11 +87,8 @@ function normalizeLimit(value, fieldName) {
 }
 
 export async function createExpense(data) {
-  const amount = Number(data.amount);
-  const paisa = toPaisa(amount);
-  if (!Number.isFinite(amount) || paisa <= 0) {
-    throw httpError(400, 'Amount must be a positive number');
-  }
+  // Rupee request -> BigInt paisa BEFORE any persistence.
+  const amount = parseExpenseAmount(data.amount);
 
   const payload = {
     category: data.category,
@@ -49,7 +98,8 @@ export async function createExpense(data) {
     date: parseDateValue(data.date) ?? new Date(),
   };
 
-  return prisma.expense.create({ data: payload });
+  const created = await prisma.expense.create({ data: payload });
+  return serializeExpense(created);
 }
 
 export async function listExpenses(query = {}) {
@@ -136,20 +186,27 @@ export async function listExpenses(query = {}) {
     select: { expenseName: true, amount: true }
   });
 
+  // Per-head totals are accumulated in exact BigInt paisa. They are an
+  // aggregate (the sum can exceed a single value), so they are serialized with
+  // the aggregate codec (Number inside the safe boundary, else an exact decimal
+  // string) - the individual-value ceiling is NOT applied to an aggregate.
   const totalsMap = new Map();
   for (const exp of allFilteredExpenses) {
     const nameKey = exp.expenseName ? exp.expenseName.toLowerCase() : 'uncategorized';
-    const current = totalsMap.get(nameKey) || { displayName: exp.expenseName || 'Uncategorized', total: 0 };
-    current.total = add(current.total, Number(exp.amount || 0));
+    const current = totalsMap.get(nameKey) || {
+      displayName: exp.expenseName || 'Uncategorized',
+      totalPaisa: 0n,
+    };
+    current.totalPaisa += exp.amount;
     totalsMap.set(nameKey, current);
   }
 
   const cumulativeTotals = Array.from(totalsMap.values())
-    .map((row) => ({ expenseName: row.displayName, total: toMoney(row.total) }))
-    .sort((a, b) => b.total - a.total);
+    .sort((a, b) => (b.totalPaisa > a.totalPaisa ? 1 : b.totalPaisa < a.totalPaisa ? -1 : 0))
+    .map((row) => ({ expenseName: row.displayName, total: serializeAggregatePaisa(row.totalPaisa) }));
 
   return {
-    items,
+    items: items.map(serializeExpense),
     total,
     page,
     limit,
@@ -161,7 +218,7 @@ export async function listExpenses(query = {}) {
 export async function getExpense(id) {
   const expense = await prisma.expense.findUnique({ where: { id } });
   if (!expense) throw httpError(404, 'Expense not found');
-  return expense;
+  return serializeExpense(expense);
 }
 
 export async function updateExpense(id, data) {
@@ -178,12 +235,8 @@ export async function updateExpense(id, data) {
   if (data.expenseName !== undefined) payload.expenseName = data.expenseName?.trim() || null;
   if (data.description !== undefined) payload.description = data.description.trim();
   if (data.amount !== undefined) {
-    const amount = Number(data.amount);
-    const paisa = toPaisa(amount);
-    if (!Number.isFinite(amount) || paisa <= 0) {
-      throw httpError(400, 'Amount must be a positive number');
-    }
-    payload.amount = amount;
+    // Rupee request -> BigInt paisa (present field only).
+    payload.amount = parseExpenseAmount(data.amount);
   }
 
   try {
@@ -196,10 +249,10 @@ export async function updateExpense(id, data) {
         data: {
           expenseId: id,
           action: 'UPDATE',
-          snapshot: JSON.stringify(existing),
+          snapshot: toHistorySnapshot(existing),
         },
       });
-      return updated;
+      return serializeExpense(updated);
     });
   } catch (err) {
     mapPrismaError(err, { entity: 'Expense' });
@@ -217,7 +270,7 @@ export async function deleteExpense(id) {
         data: {
           expenseId: id,
           action: 'DELETE',
-          snapshot: JSON.stringify(existing),
+          snapshot: toHistorySnapshot(existing),
         },
       });
       await tx.expense.update({
@@ -234,7 +287,7 @@ export async function deleteExpense(id) {
 export async function restoreExpense(id) {
   const existing = await prisma.expense.findUnique({ where: { id } });
   if (!existing) throw httpError(404, 'Expense not found');
-  if (!existing.deletedAt) return existing;
+  if (!existing.deletedAt) return serializeExpense(existing);
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -242,7 +295,7 @@ export async function restoreExpense(id) {
         data: {
           expenseId: id,
           action: 'RESTORE',
-          snapshot: JSON.stringify(existing),
+          snapshot: toHistorySnapshot(existing),
         },
       });
       await tx.expense.update({
@@ -250,7 +303,7 @@ export async function restoreExpense(id) {
         data: { deletedAt: null },
       });
     });
-    return prisma.expense.findUnique({ where: { id } });
+    return serializeExpense(await prisma.expense.findUnique({ where: { id } }));
   } catch (err) {
     mapPrismaError(err, { entity: 'Expense' });
   }

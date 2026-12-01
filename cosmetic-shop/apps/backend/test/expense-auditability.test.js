@@ -66,7 +66,7 @@ test('expense auditability: restore makes expense active again', async () => {
 
 test('expense auditability: update preserves previous snapshot', async () => {
   const expense = await prisma.expense.create({
-    data: { date: new Date('2026-01-15T10:00:00.000Z'), category: 'RENT', description: 'Rent4', amount: 10 },
+    data: { date: new Date('2026-01-15T10:00:00.000Z'), category: 'RENT', description: 'Rent4', amount: 1000n },
   });
   await expenseService.updateExpense(expense.id, { amount: 20 });
   const history = await prisma.expenseHistory.findMany({ where: { expenseId: expense.id, action: 'UPDATE' } });
